@@ -11,7 +11,7 @@
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <span class="tag"><svg class="icon"><use href="#{{ 'i-image' if item.type == 'image' else 'i-text' }}"/></svg>{{ 'Image' if item.type == 'image' else 'Text' }}</span>
         {% if item.pinned %}<span class="tag"><svg class="icon"><use href="#i-pin"/></svg>Pinned</span>{% endif %}
-        <span class="muted" style="font-size:13px">Public clipboard</span>
+        <span class="muted" style="font-size:13px">Clipboard</span>
       </div>
       {% if item.type == 'text' %}
       <pre class="codeblock" id="cb-content" style="max-height:60dvh;white-space:pre-wrap;word-break:break-word">{{ item.content }}</pre>

@@ -92,6 +92,7 @@ async def handle_multipart(
     session_id: str = "",
     expiry_hours: str = "",
     burn: str = "",
+    public: str = "",
 ) -> JSONResponse:
     ip = _client_ip(request)
     ua = request.headers.get("user-agent", "")
@@ -127,6 +128,7 @@ async def handle_multipart(
             password_hash=hash_pw(password),
             max_downloads=ingest.parse_max_downloads(max_downloads, is_burn),
             burn=is_burn,
+            public=ingest.parse_flag(public),
             expiry_hours=ingest.parse_expiry(expiry_hours),
             session=ingest.parse_session(session_id),
             bypassed=bypassed,
@@ -157,6 +159,7 @@ async def upload_file(
     session_id: str = Form(default=""),
     expiry_hours: str = Form(default=""),
     burn: str = Form(default=""),
+    public: str = Form(default=""),
     website: str = Form(default=""),  # honeypot
 ):
     if website:
@@ -169,7 +172,7 @@ async def upload_file(
     return await handle_multipart(
         request, file, password=password, max_downloads=max_downloads,
         bypass_code=bypass_code, session_id=session_id,
-        expiry_hours=expiry_hours, burn=burn,
+        expiry_hours=expiry_hours, burn=burn, public=public,
     )
 
 
@@ -180,10 +183,12 @@ async def upload_raw(
     burn: str = Form(default=""),
     expiry_hours: str = Form(default=""),
     bypass_code: str = Form(default=""),
+    public: str = Form(default=""),
 ):
     """curl-friendly: `curl -F f=@thing.txt https://yeet/raw` → URL on stdout."""
     result = await handle_multipart(
         request, f, burn=burn, expiry_hours=expiry_hours, bypass_code=bypass_code,
+        public=public,
     )
     body = json.loads(result.body.decode() or "{}")
     if result.status_code != 201:

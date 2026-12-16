@@ -153,6 +153,11 @@ async def init_db() -> None:
         "ALTER TABLE bundles ADD COLUMN pending INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE bundles ADD COLUMN upload_token TEXT",
         "ALTER TABLE uploads ADD COLUMN tier TEXT",
+        # Shown in the Public tab. Off by default: a link is the only way in.
+        "ALTER TABLE files ADD COLUMN public INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE bundles ADD COLUMN public INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE uploads ADD COLUMN public INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE clipboard_items ADD COLUMN public INTEGER NOT NULL DEFAULT 0",
         "CREATE INDEX IF NOT EXISTS idx_audit_ip ON audit_log(client_ip, ts)",
     ):
         try:

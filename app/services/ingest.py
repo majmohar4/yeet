@@ -51,6 +51,7 @@ class UploadMeta:
     password_hash: str | None = None
     max_downloads: int | None = None
     burn: bool = False
+    public: bool = False
     expiry_hours: int = 24
     session: str | None = None
     bypassed: bool = False
@@ -64,8 +65,11 @@ class UploadMeta:
 
 # ── Form parsing helpers (validate at the boundary) ──────────────────────────
 
-def parse_burn(value) -> bool:
+def parse_flag(value) -> bool:
     return str(value or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+parse_burn = parse_flag
 
 
 def parse_expiry(value) -> int:
@@ -224,13 +228,13 @@ async def _finalize(tmp: Path, meta: UploadMeta, on_progress) -> tuple[int, dict
             """INSERT INTO files
                (id, filename, orig_name, file_hash, file_size, mime_type,
                 password_hash, expires_at, max_downloads, client_ip, scan_status,
-                uploader_session, burn_after_read, bundle_id, bundle_path)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                uploader_session, burn_after_read, bundle_id, bundle_path, public)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 file_id, safe_name, name, file_hash, size, mime_type,
                 meta.password_hash, expires_at, meta.max_downloads, meta.ip,
                 scan_status, meta.session, 1 if meta.burn else 0,
-                meta.bundle_id, meta.bundle_path,
+                meta.bundle_id, meta.bundle_path, 1 if meta.public else 0,
             ),
         )
         await db.commit()

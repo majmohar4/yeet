@@ -52,6 +52,11 @@
       <span class="switch-track"></span>
       <span class="switch-text">Single download<small>Deleted right after the first download. Not for folders.</small></span>
     </label>
+    <label class="switch">
+      <input type="checkbox" id="dz-public">
+      <span class="switch-track"></span>
+      <span class="switch-text">Post to Public<small>Anyone can find it in the Public tab. Off: only people with the link.</small></span>
+    </label>
     <div class="limits">
       <div class="limit"><b id="limit-file">{{ max_file_bytes|filesize }}</b><span>per file</span></div>
       <div class="limit"><b><span class="live-dot" aria-hidden="true"></span>ClamAV</b><span>virus scanning on</span></div>
@@ -91,7 +96,7 @@
     <div class="section-tools">
       <div class="segmented small" id="scope" role="group" aria-label="Show">
         <button type="button" data-scope="mine" aria-pressed="true">Mine</button>
-        <button type="button" data-scope="all" aria-pressed="false">Everyone</button>
+        <button type="button" data-scope="public" aria-pressed="false">Public</button>
       </div>
       <label class="search"><span class="sr-only">Search files</span>
         <svg class="icon"><use href="#i-search"/></svg>
@@ -118,8 +123,8 @@
   <details class="disclosure" id="clipboard-panel">
     <summary>
       <svg class="icon"><use href="#i-clipboard"/></svg>
-      Public clipboard <span class="count" id="clipboard-count">0</span>
-      <small class="only-pointer">visible to everyone</small>
+      Clipboard <span class="count" id="clipboard-count">0</span>
+      <small class="only-pointer">yours + public</small>
       <svg class="icon chev"><use href="#i-chevron"/></svg>
     </summary>
     <div class="disclosure-body">
@@ -187,14 +192,14 @@
 <div class="modal hidden" id="paste-modal" role="dialog" aria-modal="true" aria-labelledby="paste-title">
   <div class="modal-box">
     <div class="modal-head">
-      <span class="modal-title" id="paste-title">Paste to the public clipboard</span>
+      <span class="modal-title" id="paste-title">Paste to the clipboard</span>
       <button class="icon-btn" data-close type="button" aria-label="Close"><svg class="icon"><use href="#i-x"/></svg></button>
     </div>
     <div class="modal-body">
       <div class="field">
         <label class="field-label" for="paste-textarea">Text</label>
         <textarea class="input" id="paste-textarea" rows="6" placeholder="Long-press here and choose Paste, or type…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
-        <span class="field-help">Everyone can see clipboard items. Use a file upload with a password for anything private.</span>
+        <span class="field-help">Private unless “Post to Public” is on. Anyone with the link can still open it.</span>
       </div>
       <div class="modal-actions">
         <button class="btn btn-quiet" id="paste-pick-img" type="button" style="margin-right:auto"><svg class="icon"><use href="#i-image"/></svg>Image instead</button>

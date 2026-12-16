@@ -388,7 +388,7 @@ def _api_error(code, data):
 def cmd_upload(args):
     """Upload a file in chunks (resumable per chunk, works behind Cloudflare's 100 MB cap).
     Usage: yeet upload <file> [--password <pw>] [--max-downloads <n>] [--expiry <hours>]
-                              [--bypass-code <code>] [--burn]
+                              [--bypass-code <code>] [--burn] [--public]
     """
     import time
     file_path = None
@@ -400,11 +400,12 @@ def cmd_upload(args):
         elif a in ("--bypass-code", "-b"):   payload["bypass_code"] = next(it, "")
         elif a in ("--expiry", "-e"):        payload["expiry_hours"] = next(it, "")
         elif a == "--burn":                  payload["burn"] = 1
+        elif a == "--public":                payload["public"] = 1
         else:                                file_path = a
 
     if not file_path:
         err("Usage: yeet upload <file> [--password <pw>] [--max-downloads <n>] "
-            "[--expiry <hours>] [--bypass-code <code>] [--burn]")
+            "[--expiry <hours>] [--bypass-code <code>] [--burn] [--public]")
     path = Path(file_path)
     if not path.is_file():
         err(f"File not found: {file_path}")

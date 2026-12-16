@@ -46,6 +46,7 @@
     <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 17v1a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1"/></symbol>
     <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
     <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
     <symbol id="i-flame" viewBox="0 0 24 24"><path d="M12 22c4 0 7-2.7 7-7 0-4-3-6.5-4-10-2 1.5-3 3.5-3 6-1-1-1.6-2.4-1.8-3.6C8 9 5 11.5 5 15c0 4.3 3 7 7 7z"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
@@ -162,7 +163,7 @@
           <h4>Upload</h4>
           <ul>
             <li>Drop files or a whole folder onto the upload area, or tap it to pick files.</li>
-            <li>On a phone, <b>Photos &amp; videos</b> opens your gallery; <b>Paste</b> saves text or an image to the public clipboard.</li>
+            <li>On a phone, <b>Photos &amp; videos</b> opens your gallery; <b>Paste</b> saves text or an image to the clipboard.</li>
             <li>When an upload finishes, its link is copied for you. On phones you get a Share button instead.</li>
           </ul>
           <h4>Big files</h4>
@@ -179,8 +180,8 @@
           <p>The file is deleted from the server the moment someone downloads it. Chat-app link previews don't count, so pasting the link into a chat is safe.</p>
           <h4>Folders</h4>
           <p>A folder becomes one link with a file list and a <b>Download all</b> button that zips everything on the fly.</p>
-          <h4>Public clipboard</h4>
-          <p>Pasted text and images are visible to every visitor. Don't paste anything private there.</p>
+          <h4>Private by default, or Public</h4>
+          <p>Uploads and pastes are listed only for you, in this browser. Anyone you send the link to can open it; links are long random IDs nobody can guess. Turn on <b>Post to Public</b> to list something in the <b>Public</b> tab for every visitor. A password still protects a public file.</p>
         </section>
         <section class="pane prose" data-pane="cli">
           <p>Any HTTP client works. With curl:</p>

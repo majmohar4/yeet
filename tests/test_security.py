@@ -815,6 +815,51 @@ def test_listing_hides_ownership_from_strangers(client):
         assert seen[0]["is_yours"] is False
 
 
+def test_private_upload_hidden_from_strangers(client):
+    fid = _upload_owned(client, f"owner-{uuid.uuid4().hex}")
+    for headers in ({}, {"X-Session-ID": "someone-else"}, {"X-Session-ID": ""}):
+        rows = client.get("/api/files/all", headers=headers).json()["files"]
+        assert fid not in [r["id"] for r in rows]
+
+
+def test_curl_upload_without_session_is_not_listed(client):
+    r = client.post("/upload", files={"file": ("anon.txt", io.BytesIO(b"x"), "text/plain")})
+    assert r.status_code == 201, r.text
+    fid = r.json()["id"]
+    rows = client.get("/api/files/all").json()["files"]
+    assert fid not in [r["id"] for r in rows]
+
+
+def test_public_upload_listed_for_everyone_with_password_kept(client):
+    r = client.post(
+        "/upload",
+        files={"file": ("pub.txt", io.BytesIO(b"public content"), "text/plain")},
+        data={"session_id": f"owner-{uuid.uuid4().hex}", "public": "1", "password": "pw-123456"},
+    )
+    assert r.status_code == 201, r.text
+    fid = r.json()["id"]
+    rows = client.get("/api/files/all", headers={"X-Session-ID": "stranger"}).json()["files"]
+    seen = [r for r in rows if r["id"] == fid]
+    if seen:  # absent entirely when PUBLIC_LISTING=false
+        assert seen[0]["public"] == 1 and seen[0]["has_password"] == 1
+        assert seen[0]["is_yours"] is False
+    # Listed or not, the bytes still need the password.
+    assert b"public content" not in client.get(f"/f/{fid}?dl=1").content
+
+
+def test_private_clipboard_hidden_and_ids_unguessable(client):
+    r = client.post("/api/clipboard/paste",
+                    json={"content_type": "text", "content": "secret note",
+                          "session_id": f"owner-{uuid.uuid4().hex}"})
+    assert r.status_code == 201, r.text
+    cid = r.json()["id"]
+    assert len(cid) >= 22  # >= 128 random bits
+    items = client.get("/api/clipboard/recent",
+                       headers={"X-Session-ID": "stranger"}).json()["items"]
+    assert cid not in [i["id"] for i in items]
+    assert client.get(f"/api/clipboard/item/{cid}").status_code == 200  # link still works
+
+
 def test_stranger_cannot_delete_someone_elses_file(client):
     session = f"owner-{uuid.uuid4().hex}"
     fid = _upload_owned(client, session)

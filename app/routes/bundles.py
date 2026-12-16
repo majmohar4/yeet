@@ -27,7 +27,7 @@ from app.middleware.rate_limit import (
     peek_bypass_code,
     record_bandwidth,
 )
-from app.routes.files import annotate_ownership, owns
+from app.routes.files import annotate_ownership, owns, visibility
 from app.routes.upload import ALLOWED_EXTENSIONS, _check_extension
 from app.services import concurrent, ingest, storage, tiers
 from app.services.config_manager import (
@@ -73,6 +73,7 @@ async def upload_bundle(
     bypass_code: str = Form(default=""),
     session_id: str = Form(default=""),
     expiry_hours: str = Form(default=""),
+    public: str = Form(default=""),
     website: str = Form(default=""),
 ):
     ip = _client_ip(request)
@@ -109,7 +110,7 @@ async def upload_bundle(
         return await _do_bundle_upload(
             request, files, paths, name, password, ip, ua,
             max_file, storage_limit, bypassed, session_id, expiry_hours,
-            bypass_code, tier,
+            bypass_code, tier, ingest.parse_flag(public),
         )
     finally:
         await concurrent.release(ip)
@@ -118,7 +119,7 @@ async def upload_bundle(
 async def _do_bundle_upload(
     request, files, paths_csv, bundle_name, password, ip, ua,
     max_file, storage_limit, bypassed, session_id, expiry_hours,
-    bypass_code="", tier=None,
+    bypass_code="", tier=None, public=False,
 ):
     raw_paths = [p for p in (paths_csv or "").split("\n") if p]
     if raw_paths and len(raw_paths) != len(files):
@@ -165,9 +166,10 @@ async def _do_bundle_upload(
         await db.execute(
             """INSERT INTO bundles
                (id, name, password_hash, expires_at, file_count, total_size,
-                client_ip, uploader_session, pending)
-               VALUES (?,?,?,?,?,?,?,?,1)""",
-            (bundle_id, display_name, pw_hash, expires_at, 0, 0, ip, session),
+                client_ip, uploader_session, pending, public)
+               VALUES (?,?,?,?,?,?,?,?,1,?)""",
+            (bundle_id, display_name, pw_hash, expires_at, 0, 0, ip, session,
+             1 if public else 0),
         )
         await db.commit()
 
@@ -428,14 +430,12 @@ async def list_bundles(request: Request):
     now = datetime.now(timezone.utc).isoformat()
     session = request.headers.get("X-Session-ID", "").strip()
 
-    scope = "" if settings.PUBLIC_LISTING else "AND uploader_session = ? "
-    params: tuple = (now,) if settings.PUBLIC_LISTING else (now, session)
-    if not settings.PUBLIC_LISTING and not session:
-        return JSONResponse({"bundles": []})
+    scope, extra = visibility(session)
+    params = (now, *extra)
 
     async with db.execute(
         "SELECT id, name, file_count, total_size, created_at, expires_at, "
-        "download_count, uploader_session, "
+        "download_count, uploader_session, public, "
         "(password_hash IS NOT NULL) AS has_password "
         "FROM bundles WHERE archived_at IS NULL AND pending=0 AND expires_at > ? " + scope +
         "ORDER BY created_at DESC",

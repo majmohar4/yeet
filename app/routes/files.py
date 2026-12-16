@@ -54,9 +54,25 @@ def annotate_ownership(rows: list[dict], session: str) -> list[dict]:
     return rows
 
 
+def visibility(session: str) -> tuple[str, tuple]:
+    """SQL filter for listings: the caller's own uploads plus public ones.
+
+    Uploads are private unless posted to Public. PUBLIC_LISTING=false turns
+    the Public tab off entirely. An empty session must never match rows
+    uploaded without one (curl), hence the separate branch.
+    """
+    if settings.PUBLIC_LISTING:
+        if session:
+            return "AND (public = 1 OR uploader_session = ?) ", (session,)
+        return "AND public = 1 ", ()
+    if session:
+        return "AND uploader_session = ? ", (session,)
+    return "AND 0 ", ()
+
+
 @router.get("/api/files/all")
 async def get_all_files(request: Request):
-    """Return active loose files + bundles (folders), newest first.
+    """Return the caller's own + public loose files and bundles, newest first.
 
     Files that belong to a bundle are hidden from this listing — they show up
     inside the bundle's /b/{id} view instead.
@@ -64,18 +80,13 @@ async def get_all_files(request: Request):
     db = await get_db()
     now = datetime.now(timezone.utc).isoformat()
     session = request.headers.get("X-Session-ID", "").strip()
-
-    # PUBLIC_LISTING=false narrows the listing to the caller's own uploads, so
-    # filenames and sizes aren't readable by anyone who hits the endpoint.
-    scope = "" if settings.PUBLIC_LISTING else "AND uploader_session = ? "
-    params: tuple = (now,) if settings.PUBLIC_LISTING else (now, session)
-    if not settings.PUBLIC_LISTING and not session:
-        return JSONResponse({"files": [], "bundles": []})
+    scope, extra = visibility(session)
+    params = (now, *extra)
 
     async with db.execute(
         "SELECT id, orig_name, file_size, mime_type, created_at, expires_at, "
         "download_count, max_downloads, scan_status, uploader_session, "
-        "burn_after_read, claimed_at, "
+        "burn_after_read, claimed_at, public, "
         "(password_hash IS NOT NULL) as has_password "
         "FROM files WHERE archived_at IS NULL AND expires_at > ? "
         "AND bundle_id IS NULL " + scope +
@@ -86,7 +97,7 @@ async def get_all_files(request: Request):
 
     async with db.execute(
         "SELECT id, name, file_count, total_size, created_at, expires_at, "
-        "download_count, uploader_session, "
+        "download_count, uploader_session, public, "
         "(password_hash IS NOT NULL) AS has_password "
         "FROM bundles WHERE archived_at IS NULL AND pending=0 AND expires_at > ? " + scope +
         "ORDER BY created_at DESC",

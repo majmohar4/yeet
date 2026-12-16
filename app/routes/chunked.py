@@ -160,6 +160,7 @@ async def create_upload(request: Request):
     session = ingest.parse_session(body.get("session_id"))
     burn = ingest.parse_burn(body.get("burn"))
     max_dl = ingest.parse_max_downloads(body.get("max_downloads"), burn)
+    public = ingest.parse_flag(body.get("public"))
 
     if body.get("bundle_id"):
         bundle = await _bundle_for_member(body)
@@ -168,7 +169,7 @@ async def create_upload(request: Request):
         bundle_id = bundle["id"]
         pw_hash = bundle["password_hash"]
         session = bundle["uploader_session"]
-        burn, max_dl = False, None
+        burn, max_dl, public = False, None, False
         bundle_path = _sanitize_path(str(body.get("path") or name))
         async with db.execute(
             "SELECT COUNT(*) FROM uploads WHERE bundle_id=?", (bundle_id,)
@@ -193,11 +194,11 @@ async def create_upload(request: Request):
         """INSERT INTO uploads
            (id, orig_name, file_size, chunk_size, chunk_count, password_hash,
             max_downloads, burn_after_read, expiry_hours, bypass_code, client_ip,
-            user_agent, uploader_session, bundle_id, bundle_path, updated_at, tier)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            user_agent, uploader_session, bundle_id, bundle_path, updated_at, tier, public)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (upload_id, name, size, chunk_size, chunk_count, pw_hash, max_dl,
          1 if burn else 0, expiry_hours, bypass_code if bypassed else None, ip, ua,
-         session, bundle_id, bundle_path, _now(), tier.name),
+         session, bundle_id, bundle_path, _now(), tier.name, 1 if public else 0),
     )
     await db.commit()
     return JSONResponse(
@@ -362,6 +363,7 @@ async def _finalize(upload_id: str, base_url: str) -> None:
             password_hash=row["password_hash"],
             max_downloads=row["max_downloads"],
             burn=bool(row["burn_after_read"]),
+            public=bool(row["public"]),
             expiry_hours=row["expiry_hours"],
             session=row["uploader_session"],
             bypassed=bool(row["bypass_code"]),
@@ -473,10 +475,11 @@ async def create_bundle(request: Request):
     await db.execute(
         """INSERT INTO bundles
            (id, name, password_hash, expires_at, file_count, total_size, client_ip,
-            uploader_session, pending, upload_token)
-           VALUES (?,?,?,?,?,?,?,?,1,?)""",
+            uploader_session, pending, upload_token, public)
+           VALUES (?,?,?,?,?,?,?,?,1,?,?)""",
         (bundle_id, name, _hash_pw(str(body.get("password") or "")), expires_at,
-         0, 0, ip, ingest.parse_session(body.get("session_id")), token),
+         0, 0, ip, ingest.parse_session(body.get("session_id")), token,
+         1 if ingest.parse_flag(body.get("public")) else 0),
     )
     await db.commit()
     return JSONResponse({"id": bundle_id, "token": token, "expires_at": expires_at},

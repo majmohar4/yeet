@@ -399,6 +399,7 @@ function initUploadPage() {
   const folderInput = $('#folder-input');
   const pwInput = $('#dz-password');
   const burnInput = $('#dz-burn');
+  const publicInput = $('#dz-public');
   const queueWrap = $('#queue-wrap');
   const queueEl = $('#queue');
 
@@ -423,6 +424,7 @@ function initUploadPage() {
     password: pwInput?.value || '',
     expiry_hours: expiry,
     burn: burnInput?.checked ? 1 : 0,
+    public: publicInput?.checked ? 1 : 0,
     session_id: getSession(),
   });
 
@@ -721,6 +723,7 @@ function initUploadPage() {
       name: job.name, file_count: items.length,
       total_size: items.reduce((s, it) => s + it.file.size, 0),
       password: opts.password, expiry_hours: opts.expiry_hours, session_id: opts.session_id,
+      public: opts.public,
     }), signal);
 
     let base = 0;
@@ -864,7 +867,7 @@ async function walkDirectory(root) {
 // ── File list ─────────────────────────────────────────────────────────────────
 let allFiles = [];
 let allBundles = [];
-let scope = store.get('yeet_scope', 'mine');
+let scope = store.get('yeet_scope', 'mine') === 'public' ? 'public' : 'mine';
 let loadFiles = () => {};
 
 function kindOf(name, mime = '') {
@@ -910,7 +913,7 @@ function initFileList() {
     const items = [
       ...allBundles.map(b => ({ ...b, kind: 'folder', label: b.name, size: b.total_size })),
       ...allFiles.map(f => ({ ...f, kind: 'file', label: f.orig_name, size: f.file_size })),
-    ].filter(it => (scope === 'all' || it.is_yours) && (!q || it.label.toLowerCase().includes(q)));
+    ].filter(it => (scope === 'public' ? it.public : it.is_yours) && (!q || it.label.toLowerCase().includes(q)));
     const by = sort?.value || 'recent';
     items.sort((a, b) => by === 'expiry' ? new Date(a.expires_at) - new Date(b.expires_at)
       : by === 'size' ? b.size - a.size
@@ -919,12 +922,13 @@ function initFileList() {
 
     $('#file-count').textContent = items.length;
     if (!items.length) {
-      const othersExist = scope === 'mine' && (allFiles.length + allBundles.length) > 0;
-      list.innerHTML = `<div class="empty">${icon(q ? 'search' : 'upload', 'icon-xl')}
-        <strong>${q ? `Nothing matches "${esc(q)}"` : scope === 'mine' ? 'You haven’t shared anything yet' : 'No files right now'}</strong>
-        <p>${q ? 'Try a different name.' : 'Files you upload from this browser show up here until they expire.'}</p>
-        ${othersExist && !q ? '<button class="btn" type="button" data-scope-all>Show everyone’s files</button>' : ''}</div>`;
-      $('[data-scope-all]', list)?.addEventListener('click', () => { scope = 'all'; store.set('yeet_scope', scope); syncScope(); render(); });
+      const publicExist = scope === 'mine' && [...allFiles, ...allBundles].some(it => it.public);
+      const mine = scope === 'mine';
+      list.innerHTML = `<div class="empty">${icon(q ? 'search' : mine ? 'upload' : 'globe', 'icon-xl')}
+        <strong>${q ? `Nothing matches "${esc(q)}"` : mine ? 'You haven’t shared anything yet' : 'Nothing public right now'}</strong>
+        <p>${q ? 'Try a different name.' : mine ? 'Files you upload from this browser show up here until they expire.' : 'Turn on “Post to Public” before uploading to share something here.'}</p>
+        ${publicExist && !q ? '<button class="btn" type="button" data-scope-public>Browse public files</button>' : ''}</div>`;
+      $('[data-scope-public]', list)?.addEventListener('click', () => { scope = 'public'; store.set('yeet_scope', scope); syncScope(); render(); });
       return;
     }
     list.innerHTML = `<div class="rows">${items.map((it, i) => row(it, i)).join('')}</div>`;
@@ -932,7 +936,8 @@ function initFileList() {
 
   function row(it, i) {
     const exp = fmtExpiry(it.expires_at);
-    const yours = it.is_yours ? `<span class="tag you">you</span>` : '';
+    const yours = (it.is_yours ? `<span class="tag you">you</span>` : '')
+      + (it.public && scope === 'mine' ? `<span class="tag">${icon('globe')}public</span>` : '');
     if (it.kind === 'folder') {
       return `<div class="row" style="--i:${Math.min(i, 12)}" data-bundle="${esc(it.id)}">
         <a class="thumb t-folder" href="/b/${esc(it.id)}" target="_blank" rel="noopener" aria-label="Open folder">${icon('folder', 'icon-lg')}</a>
@@ -1059,9 +1064,10 @@ async function saveClipboardText(text) {
   try {
     const { data } = await api('POST', '/api/clipboard/paste', {
       content_type: 'text', content: text, expiry_minutes: (+store.get('yeet_expiry', '24') || 24) * 60, session_id: getSession(),
+      public: $('#dz-public')?.checked ? 1 : 0,
     });
     const copied = await copyText(data.share_url);
-    toast(copied ? 'Saved to the public clipboard — link copied' : 'Saved to the public clipboard', 'success');
+    toast(copied ? 'Saved to the clipboard — link copied' : 'Saved to the clipboard', 'success');
     $('#clipboard-panel')?.setAttribute('open', '');
     loadClips();
   } catch (e) { toast(e.message || 'Could not save text', 'error'); }
@@ -1076,9 +1082,10 @@ async function saveClipboardImage(blob) {
   try {
     const { data } = await api('POST', '/api/clipboard/paste', {
       content_type: 'image', content: dataUrl, expiry_minutes: (+store.get('yeet_expiry', '24') || 24) * 60, session_id: getSession(),
+      public: $('#dz-public')?.checked ? 1 : 0,
     });
     const copied = await copyText(data.share_url);
-    toast(copied ? 'Image saved to the public clipboard — link copied' : 'Image saved to the public clipboard', 'success');
+    toast(copied ? 'Image saved to the clipboard — link copied' : 'Image saved to the clipboard', 'success');
     $('#clipboard-panel')?.setAttribute('open', '');
     loadClips();
   } catch (e) { toast(e.message || 'Could not save image', 'error'); }
@@ -1113,7 +1120,7 @@ function initClipboard() {
         <a class="clip-preview" href="/c/${esc(it.id)}" target="_blank" rel="noopener">${img
           ? `<img src="/api/clipboard/image/${esc(it.id)}" alt="" loading="lazy">`
           : `<pre>${esc((it.preview || '').slice(0, 300))}</pre>`}</a>
-        <div class="clip-foot">${it.is_yours ? '<span class="tag you">you</span>' : ''}<span>${timeAgo(it.created_at)}</span><span class="spacer"></span>
+        <div class="clip-foot">${it.is_yours ? '<span class="tag you">you</span>' : ''}${it.is_yours && it.public ? `<span class="tag">${icon('globe')}public</span>` : ''}<span>${timeAgo(it.created_at)}</span><span class="spacer"></span>
           <span title="${it.pinned ? 'Pinned' : 'Expires'}">${esc(exp)}</span>
           <button class="icon-btn" type="button" data-clip="copy" aria-label="Copy">${icon('copy')}</button>
           ${it.is_yours ? `<button class="icon-btn" type="button" data-clip="pin" aria-label="${it.pinned ? 'Unpin' : 'Pin'}">${icon('pin')}</button>

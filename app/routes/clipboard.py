@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse, Response
 from app.config import settings
 from app.database import get_db
 from app.middleware.rate_limit import _client_ip, record_action
+from app.routes.files import owns
 
 logger = logging.getLogger("yeet.clipboard")
 router = APIRouter()
@@ -21,7 +22,8 @@ CLIPBOARD_RATE_LIMIT = 20
 
 
 def _gen_id() -> str:
-    return secrets.token_urlsafe(6)[:8]
+    # 128 random bits: the link is the only access control for a private item.
+    return secrets.token_urlsafe(16)
 
 
 async def _check_rate(ip: str) -> bool:
@@ -41,7 +43,7 @@ async def _unique_id() -> str:
         async with db.execute("SELECT id FROM clipboard_items WHERE id=?", (cid,)) as cur:
             if not await cur.fetchone():
                 return cid
-    return secrets.token_urlsafe(12)[:12]
+    return secrets.token_urlsafe(24)
 
 
 @router.post("/api/clipboard/paste")
@@ -61,6 +63,7 @@ async def paste_clipboard(request: Request):
     pin = bool(body.get("pin", False))
     expiry_minutes = max(1, min(int(body.get("expiry_minutes", 60)), 10_080))
     session_id = str(body.get("session_id", "")).strip()[:64] or None
+    public = str(body.get("public") or "").strip().lower() in ("1", "true", "on", "yes")
 
     if content_type == "image":
         if not isinstance(content, str) or not content.startswith("data:"):
@@ -100,10 +103,11 @@ async def paste_clipboard(request: Request):
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=expiry_minutes)).isoformat()
     db = await get_db()
     await db.execute(
-        "INSERT INTO clipboard_items (id,type,content,preview,encrypted,pinned,expires_at,session_id,client_ip) "
-        "VALUES (?,?,?,?,?,?,?,?,?)",
+        "INSERT INTO clipboard_items "
+        "(id,type,content,preview,encrypted,pinned,expires_at,session_id,client_ip,public) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?)",
         (item_id, content_type, db_content, preview,
-         1 if encrypt else 0, 1 if pin else 0, expires_at, session_id, ip),
+         1 if encrypt else 0, 1 if pin else 0, expires_at, session_id, ip, 1 if public else 0),
     )
     await db.commit()
     await record_action(ip, "clipboard_paste")
@@ -114,7 +118,7 @@ async def paste_clipboard(request: Request):
 
 @router.get("/api/clipboard/item/{item_id}")
 async def get_clipboard_item(item_id: str):
-    if not item_id or len(item_id) > 20:
+    if not item_id or len(item_id) > 40:
         return JSONResponse({"error": "Not found."}, status_code=404)
     db = await get_db()
     now = datetime.now(timezone.utc).isoformat()
@@ -134,7 +138,7 @@ async def get_clipboard_item(item_id: str):
 
 @router.get("/api/clipboard/image/{item_id}")
 async def get_clipboard_image(item_id: str):
-    if not item_id or len(item_id) > 20:
+    if not item_id or len(item_id) > 40:
         return Response(status_code=404)
     db = await get_db()
     now = datetime.now(timezone.utc).isoformat()
@@ -156,27 +160,26 @@ async def get_clipboard_image(item_id: str):
 @router.get("/api/clipboard/recent")
 async def get_recent_clipboard(request: Request, limit: int = 30):
     """
-    Public feed: returns the most recent non-expired clipboard items from
-    everyone. The caller's session_id (X-Session-ID header) is used only to
-    annotate which items are theirs (`is_yours`), so the UI can show
-    pin/delete on owned rows. Other users' session ids are never returned.
+    The caller's own recent clipboard items plus items posted to Public.
+    Other users' session ids are never returned.
     """
     session_id = request.headers.get("X-Session-ID", "").strip()
     limit = max(1, min(limit, 100))
     db = await get_db()
     now = datetime.now(timezone.utc).isoformat()
     async with db.execute(
-        "SELECT id,type,preview,encrypted,pinned,created_at,expires_at,session_id "
-        "FROM clipboard_items WHERE pinned=1 OR expires_at > ? "
+        "SELECT id,type,preview,encrypted,pinned,created_at,expires_at,session_id,public "
+        "FROM clipboard_items WHERE (pinned=1 OR expires_at > ?) "
+        "AND (public=? OR (session_id IS NOT NULL AND session_id = ?)) "
         "ORDER BY pinned DESC, created_at DESC LIMIT ?",
-        (now, limit),
+        (now, 1 if settings.PUBLIC_LISTING else -1, session_id or None, limit),
     ) as cur:
         rows = [dict(r) for r in await cur.fetchall()]
 
     out = []
     for r in rows:
         owner = r.pop("session_id", None) or ""
-        r["is_yours"] = bool(session_id) and owner == session_id
+        r["is_yours"] = owns(session_id, owner)
         out.append(r)
     return JSONResponse({"items": out})
 
