@@ -886,6 +886,85 @@ def test_stranger_cannot_delete_someone_elses_bundle(client):
                          headers={"X-Session-ID": session}).status_code == 200
 
 
+def _protected_bundle(client, password="folder-pass-123"):
+    r = client.post(
+        "/upload-bundle",
+        files=[("files", ("zq-member-one.txt", io.BytesIO(b"secret notes"), "text/plain")),
+               ("files", ("zq-member-two.txt", io.BytesIO(b"second"), "text/plain"))],
+        data={"paths": "trip/zq-member-one.txt\ntrip/zq-member-two.txt", "password": password,
+              "session_id": f"owner-{uuid.uuid4().hex}"},
+    )
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def test_protected_folder_asks_for_password_first(client):
+    bid = _protected_bundle(client)
+    page = client.get(f"/b/{bid}").text
+    assert 'name="password"' in page
+    assert "zq-member-one.txt" not in page  # member names stay hidden until unlocked
+    assert client.get(f"/b/{bid}/zip").status_code == 403
+    assert client.get(f"/b/{bid}/zip?token=1:forged").status_code == 403
+
+
+def test_protected_folder_wrong_password(client):
+    bid = _protected_bundle(client)
+    r = client.post(f"/b/{bid}", data={"password": "nope"})
+    assert r.status_code == 403
+    assert "zq-member-one.txt" not in r.text
+
+
+def test_protected_folder_unlock_shows_files_zip_and_previews(client):
+    import re
+    import zipfile as zf
+    bid = _protected_bundle(client)
+    r = client.post(f"/b/{bid}", data={"password": "folder-pass-123"}, follow_redirects=False)
+    assert r.status_code == 303
+    loc = r.headers["location"]
+    assert loc.startswith(f"/b/{bid}?token=")
+    page = client.get(loc).text
+    assert "zq-member-one.txt" in page and "zq-member-two.txt" in page
+
+    z = client.get(loc.replace(f"/b/{bid}", f"/b/{bid}/zip"))
+    assert z.status_code == 200
+    names = zf.ZipFile(io.BytesIO(z.content)).namelist()
+    assert sorted(names) == ["trip/zq-member-one.txt", "trip/zq-member-two.txt"]
+
+    # Each member link carries its own token: view in browser and download work.
+    m = re.search(r'href="/f/([0-9a-f]{32})\?token=([^"]+)"', page)
+    assert m, "member links should carry a token"
+    fid, tok = m.group(1), m.group(2).replace("%3A", ":")
+    assert client.get(f"/raw/{fid}?token={tok}").status_code == 200
+    assert client.get(f"/f/{fid}?dl=1&token={tok}").status_code == 200
+    # Without a token the member is still locked.
+    assert client.get(f"/f/{fid}?dl=1").status_code == 401
+
+
+def test_folder_token_is_not_a_file_token(client):
+    bid = _protected_bundle(client)
+    loc = client.post(f"/b/{bid}", data={"password": "folder-pass-123"},
+                      follow_redirects=False).headers["location"]
+    folder_tok = loc.split("token=", 1)[1].replace("%3A", ":")
+    page = client.get(loc).text
+    import re
+    fid = re.search(r'/f/([0-9a-f]{32})', page).group(1)
+    assert client.get(f"/f/{fid}?dl=1&token={folder_tok}").status_code == 401
+
+
+def test_password_guessing_is_locked_out(client):
+    import random
+    ip = f"10.250.{random.randint(0, 255)}.{random.randint(1, 254)}"
+    h = {"X-Forwarded-For": ip, "CF-Connecting-IP": ip}
+    bid = _protected_bundle(client)
+    codes = [client.post(f"/b/{bid}", data={"password": f"guess-{i}"}, headers=h).status_code
+             for i in range(11)]
+    assert codes[:10] == [403] * 10
+    assert codes[10] == 429
+    # Even the right password is refused while locked out.
+    assert client.post(f"/b/{bid}", data={"password": "folder-pass-123"},
+                       headers=h).status_code == 429
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
 # 22. Client IP spoofing
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1059,6 +1138,58 @@ def test_chunked_folder_hidden_until_published(client):
     r = client.post(f"/api/bundles/{b['id']}/complete", json={"bundle_token": b["token"]})
     assert r.status_code == 201 and r.json()["file_count"] == 1
     assert client.get(f"/b/{b['id']}").status_code == 200
+
+
+# When the suite runs against the local docker-compose stack, ./data is the
+# container's /data and the on-disk cleanup can be checked directly.
+_PARTIAL = Path(__file__).resolve().parent.parent / "data" / "partial"
+
+
+def test_cancelled_upload_frees_server_space(client):
+    r = client.post("/api/uploads", json={"name": "cancel-me.bin", "size": 5_000_000})
+    assert r.status_code == 201, r.text
+    uid = r.json()["id"]
+    client.put(f"/api/uploads/{uid}/chunks/0", content=b"x" * 1000)
+    if _PARTIAL.exists():
+        assert (_PARTIAL / uid).exists()  # space is reserved up front
+    assert client.delete(f"/api/uploads/{uid}").status_code == 200
+    assert client.get(f"/api/uploads/{uid}").status_code == 404
+    assert client.post(f"/api/uploads/{uid}/complete").status_code == 404
+    if _PARTIAL.exists():
+        assert not (_PARTIAL / uid).exists()
+
+
+def test_cancelled_folder_deletes_stored_members(client):
+    b = client.post("/api/bundles", json={"name": "Cancelled", "file_count": 2,
+                                          "total_size": 6, "session_id": "c-sess"}).json()
+    done = _chunked_upload(client, "one.txt", b"abc", bundle_id=b["id"],
+                           bundle_token=b["token"], path="C/one.txt")
+    r = client.post("/api/uploads", json={"name": "two.txt", "size": 3, "bundle_id": b["id"],
+                                          "bundle_token": b["token"], "path": "C/two.txt"})
+    pending_upload = r.json()["id"]
+
+    assert client.post(f"/api/bundles/{b['id']}/abort",
+                       json={"bundle_token": "wrong"}).status_code == 403
+    r = client.post(f"/api/bundles/{b['id']}/abort", json={"bundle_token": b["token"]})
+    assert r.status_code == 200 and r.json()["deleted_files"] == 1
+
+    assert client.get(f"/f/{done['id']}?dl=1").status_code == 404
+    assert client.get(f"/api/uploads/{pending_upload}").status_code == 404
+    assert client.post(f"/api/bundles/{b['id']}/complete",
+                       json={"bundle_token": b["token"]}).status_code == 404
+    assert client.get(f"/b/{b['id']}").status_code == 404
+
+
+def test_pwa_manifest_and_worker(client):
+    m = client.get("/manifest.webmanifest")
+    assert m.status_code == 200 and "manifest+json" in m.headers["content-type"]
+    data = m.json()
+    assert data["start_url"] == "/" and data["display"] == "standalone"
+    for icon in data["icons"]:
+        assert client.get(icon["src"]).status_code == 200
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200 and "javascript" in sw.headers["content-type"]
+    assert sw.headers.get("cache-control") == "no-cache"  # updates roll out on next load
 
 
 # ── Visitor tiers & unlock (1.3.0) ───────────────────────────────────────────

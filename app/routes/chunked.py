@@ -220,6 +220,7 @@ async def my_uploads(request: Request):
     db = await get_db()
     async with db.execute(
         "SELECT * FROM uploads WHERE uploader_session=? AND bundle_id IS NULL "
+        "AND status != 'cancelling' "
         "AND (status IN ('uploading','processing') OR updated_at > ?) "
         "ORDER BY created_at",
         (session, recent),
@@ -238,7 +239,7 @@ async def my_uploads(request: Request):
 async def upload_status(upload_id: str):
     upload_id = _safe_hex(upload_id)
     row = await _load(upload_id) if upload_id else None
-    if not row:
+    if not row or row["status"] == "cancelling":
         return ingest.error("Upload not found or expired.", 404)
     return JSONResponse(_public(row, await _received(upload_id)))
 
@@ -319,6 +320,8 @@ async def complete_upload(request: Request, upload_id: str):
             pass
 
     row = await _load(upload_id)
+    if not row or row["status"] == "cancelling":
+        return ingest.error("Upload was cancelled.", 410)
     out = _public(row)
     if row["status"] in ("done", "failed"):
         return JSONResponse(out["result"], status_code=out["code"])
@@ -329,11 +332,33 @@ async def complete_upload(request: Request, upload_id: str):
 async def abort_upload(upload_id: str):
     upload_id = _safe_hex(upload_id)
     row = await _load(upload_id) if upload_id else None
-    if not row:
-        return JSONResponse({"ok": True})
-    if row["status"] in ("uploading", "failed", "done"):
-        await _drop(upload_id)  # the stored file (if done) is untouched
+    if row:
+        await _cancel(row)
     return JSONResponse({"ok": True})
+
+
+async def _cancel(row) -> None:
+    """Free everything a cancelled upload holds. A finished upload keeps its
+    stored file (only the bookkeeping row goes); one still being scanned is
+    flagged, and _finalize discards its result when the scan returns."""
+    if row["status"] == "processing":
+        db = await get_db()
+        await db.execute(
+            "UPDATE uploads SET status='cancelling', updated_at=? WHERE id=? AND status='processing'",
+            (_now(), row["id"]),
+        )
+        await db.commit()
+    elif row["status"] != "cancelling":
+        await _drop(row["id"])
+
+
+async def _discard_file(file_id: str | None) -> None:
+    if not file_id:
+        return
+    await storage.delete_file(file_id)
+    db = await get_db()
+    await db.execute("DELETE FROM files WHERE id=?", (file_id,))
+    await db.commit()
 
 
 async def _drop(upload_id: str) -> None:
@@ -385,6 +410,13 @@ async def _finalize(upload_id: str, base_url: str) -> None:
         code, body = 500, {"error": "Upload failed on the server. Please try again."}
 
     try:
+        current = await _load(upload_id)
+        if current is None or current["status"] == "cancelling":
+            # Cancelled while the scan ran: nobody wants this file any more.
+            if code == 201:
+                await _discard_file(body.get("id"))
+            await _drop(upload_id)
+            return
         db = await get_db()
         await db.execute(
             "UPDATE uploads SET status=?, result=?, updated_at=? WHERE id=?",
@@ -403,6 +435,9 @@ async def recover_interrupted() -> None:
     partial is still there, put them back so the client's next complete call
     restarts the finalize; otherwise mark them failed."""
     db = await get_db()
+    async with db.execute("SELECT id FROM uploads WHERE status='cancelling'") as cur:
+        for (uid,) in await cur.fetchall():
+            await _drop(uid)
     async with db.execute("SELECT id FROM uploads WHERE status='processing'") as cur:
         ids = [r[0] for r in await cur.fetchall()]
     for uid in ids:
@@ -484,6 +519,30 @@ async def create_bundle(request: Request):
     await db.commit()
     return JSONResponse({"id": bundle_id, "token": token, "expires_at": expires_at},
                         status_code=201)
+
+
+@router.post("/api/bundles/{bundle_id}/abort")
+async def abort_bundle(request: Request, bundle_id: str):
+    """Cancel an unfinished folder: drop in-flight member uploads and delete the
+    members already stored. Needs the folder's upload token."""
+    body = await _json(request)
+    bundle = await _bundle_for_member({**body, "bundle_id": bundle_id})
+    if isinstance(bundle, JSONResponse):
+        return bundle
+
+    db = await get_db()
+    async with db.execute("SELECT * FROM uploads WHERE bundle_id=?", (bundle["id"],)) as cur:
+        rows = await cur.fetchall()
+    for row in rows:
+        await _cancel(row)
+    async with db.execute("SELECT id FROM files WHERE bundle_id=?", (bundle["id"],)) as cur:
+        member_ids = [r[0] for r in await cur.fetchall()]
+    for fid in member_ids:
+        await _discard_file(fid)
+    await db.execute("DELETE FROM bundles WHERE id=? AND pending=1", (bundle["id"],))
+    await db.commit()
+    logger.info("folder %s cancelled: %d stored members deleted", bundle["id"], len(member_ids))
+    return JSONResponse({"ok": True, "deleted_files": len(member_ids)})
 
 
 @router.post("/api/bundles/{bundle_id}/complete")

@@ -201,18 +201,29 @@ function httpMessage(status) {
   if (status === 507) return 'The server is out of space.';
   return `Server error (${status}).`;
 }
+// A request on a dead connection can hang without ever erroring; give up after
+// this long and let the caller's retry take over. Must exceed the server's 20 s
+// wait on POST …/complete.
+const API_TIMEOUT = 45_000;
+
 async function api(method, url, body) {
-  let r;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), API_TIMEOUT);
+  let r, text;
   try {
     r = await fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json', 'X-Session-ID': getSession() },
       body: body === undefined ? undefined : JSON.stringify(body),
+      signal: ac.signal,
     });
+    text = await r.text();
   } catch {
     throw new HttpError(0, {});
+  } finally {
+    clearTimeout(timer);
   }
-  const data = safeJson(await r.text());
+  const data = safeJson(text);
   if (!r.ok && r.status !== 202) throw new HttpError(r.status, data);
   return { status: r.status, data };
 }
@@ -242,20 +253,33 @@ function waitOnline() {
   return new Promise(res => addEventListener('online', res, { once: true }));
 }
 
+// No upload progress for this long means the connection silently died (common
+// when a phone switches networks): drop the request and resend the chunk.
+const STALL_MS = 45_000;
+
 function putChunk(url, blob, onProgress, signal) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    let last = Date.now(), sent = false;
+    const watchdog = setInterval(() => {
+      if (!sent && Date.now() - last > STALL_MS) { xhr.abort(); fail(new HttpError(0, {})); }
+    }, 5000);
+    const fail = err => { clearInterval(watchdog); reject(err); };
     xhr.open('PUT', url);
     xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-    xhr.upload.onprogress = e => onProgress(e.loaded);
-    xhr.onload = () => xhr.status >= 200 && xhr.status < 300
-      ? resolve() : reject(new HttpError(xhr.status, safeJson(xhr.responseText)));
-    xhr.onerror = () => reject(new HttpError(0, {}));
-    xhr.ontimeout = () => reject(new HttpError(0, {}));
-    xhr.timeout = 10 * 60_000;
+    xhr.upload.onprogress = e => { last = Date.now(); onProgress(e.loaded); };
+    xhr.upload.onload = () => { sent = true; };
+    xhr.onload = () => {
+      clearInterval(watchdog);
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new HttpError(xhr.status, safeJson(xhr.responseText)));
+    };
+    xhr.onerror = () => fail(new HttpError(0, {}));
+    xhr.ontimeout = () => fail(new HttpError(0, {}));
+    xhr.timeout = 5 * 60_000;
     if (signal) {
-      if (signal.aborted) { reject(new DOMException('aborted', 'AbortError')); return; }
-      signal.addEventListener('abort', () => { xhr.abort(); reject(new DOMException('aborted', 'AbortError')); });
+      if (signal.aborted) { fail(new DOMException('aborted', 'AbortError')); return; }
+      signal.addEventListener('abort', () => { xhr.abort(); fail(new DOMException('aborted', 'AbortError')); });
     }
     xhr.send(blob);
   });
@@ -272,10 +296,14 @@ async function withRetry(fn, signal, onWait, retryable = TRANSIENT) {
       return await fn();
     } catch (e) {
       if (e.name === 'AbortError' || signal?.aborted) throw e;
-      if (!(e instanceof HttpError) || !retryable(e.status) || attempt >= MAX_TRIES) throw e;
+      if (!(e instanceof HttpError) || !retryable(e.status)) throw e;
+      // A lost connection (status 0) is retried for as long as it takes — the
+      // user can still cancel. Server errors keep the MAX_TRIES budget.
+      if (e.status !== 0 && attempt >= MAX_TRIES) throw e;
       onWait?.(attempt, e);
       await waitOnline();
-      await sleep(Math.min(30_000, 1000 * 2 ** (attempt - 1)) * (0.75 + Math.random() / 2));
+      await sleep(Math.min(30_000, 1000 * 2 ** (Math.min(attempt, 6) - 1)) * (0.75 + Math.random() / 2));
+      if (signal?.aborted) throw new DOMException('aborted', 'AbortError');
     }
   }
 }
@@ -303,6 +331,9 @@ async function uploadOne(file, opts, hooks, signal) {
     up = data;
     if (!opts.bundle_id && file.size > up.chunk_size) rememberUpload(fp, up.id);
   }
+  hooks.started?.(up.id, fp);
+  // Cancelled while the create call was in flight: the server already holds it.
+  if (signal?.aborted) { api('DELETE', `/api/uploads/${up.id}`).catch(() => {}); forgetUpload(fp); throw new DOMException('aborted', 'AbortError'); }
 
   const cs = up.chunk_size;
   const inflight = new Map();
@@ -319,7 +350,7 @@ async function uploadOne(file, opts, hooks, signal) {
         const blob = file.slice(i * cs, Math.min(file.size, (i + 1) * cs));
         await withRetry(() => putChunk(`/api/uploads/${up.id}/chunks/${i}`, blob,
           loaded => { inflight.set(i, loaded); report(); }, signal),
-          signal, (n, e) => { inflight.set(i, 0); hooks.note?.(`Connection hiccup — retrying (${n})…`, e); },
+          signal, (n, e) => { inflight.set(i, 0); hooks.note?.(e.status === 0 ? 'Connection lost — will continue when it’s back…' : `Server hiccup — retrying (${n})…`, e); },
           CHUNK_RETRY);
         inflight.delete(i); doneBytes += blob.size; received.add(i); report();
         hooks.note?.('');
@@ -607,6 +638,7 @@ function initUploadPage() {
 
     const job = {
       ...spec, el, state: 'queued', result: null,
+      started(id, fp) { job.liveId = id; job.fp = fp; },
       progress(bytes) {
         job.sending = true;
         const pct = spec.size ? Math.min(100, bytes / spec.size * 100) : 100;
@@ -704,6 +736,12 @@ function initUploadPage() {
     el.addEventListener('click', async e => {
       if (e.target.closest('[data-cancel]')) {
         ctrl.abort(); job.state = 'cancelled'; job.sending = false; el.remove(); updateQueueTools();
+        if (job.bundle) abortFolder(job.bundle);
+        else {
+          const id = job.liveId || spec.serverId;
+          if (id) api('DELETE', `/api/uploads/${id}`).catch(() => {});
+          if (job.fp) forgetUpload(job.fp);
+        }
       } else if (e.target.closest('[data-dismiss]')) {
         if (spec.serverId) api('DELETE', `/api/uploads/${spec.serverId}`).catch(() => {});
         el.remove(); job.state = 'cancelled'; updateQueueTools();
@@ -730,14 +768,28 @@ function initUploadPage() {
       password: opts.password, expiry_hours: opts.expiry_hours, session_id: opts.session_id,
       public: opts.public,
     }), signal);
+    job.bundle = bundle;
+    try {
+      await sendFolder(job, bundle, items, signal);
+    } catch (e) {
+      // Cancelled or failed: don't leave half a folder on the server.
+      if (e.name !== 'AbortError') abortFolder(bundle);
+      throw e;
+    }
+  }
 
+  function abortFolder(bundle) {
+    api('POST', `/api/bundles/${bundle.id}/abort`, { bundle_token: bundle.token }).catch(() => {});
+  }
+
+  async function sendFolder(job, bundle, items, signal) {
     let base = 0;
     const skipped = [];
     for (const [n, it] of items.entries()) {
       job.note(`File ${n + 1} of ${items.length}: ${it.path}`);
       try {
         await uploadOne(it.file, { bundle_id: bundle.id, bundle_token: bundle.token, path: it.path },
-          { progress: b => job.progress(base + b) }, signal);
+          { progress: b => job.progress(base + b), note: m => m && job.note(m) }, signal);
       } catch (e) {
         if (e.name === 'AbortError') throw e;
         if (e.status === 507 || e.status === 429 || e.status === 0) throw e;
@@ -1218,7 +1270,7 @@ function initSharePage() {
   const size = +share.dataset.size;
   const name = share.dataset.name;
   const burn = share.dataset.burn === '1';
-  let token = '';
+  let token = share.dataset.token || '';
 
   const loadText = pre => {
     if (!pre) return;
@@ -1259,12 +1311,12 @@ function initSharePage() {
     } catch { err.textContent = 'Network error — try again.'; }
   });
 
-  // Big files: fetch in 64 MB ranges straight to disk where the browser allows
-  // it (Chromium's file picker). Each piece retries on its own, so a flaky
-  // connection or proxy reset never restarts the whole download.
+  // Big files: stream straight to disk where the browser allows it (Chromium's
+  // file picker) and resume from the last byte after a dropped connection.
+  // Elsewhere the browser's own download manager resumes via Range.
   const btn = $('#dl-btn');
   btn.addEventListener('click', async e => {
-    if (burn || size < 100 * 1_048_576 || typeof window.showSaveFilePicker !== 'function') return;
+    if (burn || size < 32 * 1_048_576 || typeof window.showSaveFilePicker !== 'function') return;
     e.preventDefault();
     let handle;
     try { handle = await window.showSaveFilePicker({ suggestedName: name }); } catch { return; }
@@ -1272,22 +1324,38 @@ function initSharePage() {
     const prog = $('#dl-progress'), fill = $('#dl-fill'), stat = $('#dl-stat');
     prog.classList.remove('hidden'); btn.classList.add('hidden');
     const url = btn.getAttribute('href');
-    const PIECE = 64 * 1_048_576;
     const t0 = performance.now();
+    let pos = 0;
+    const show = () => {
+      fill.style.width = (pos / size * 100).toFixed(1) + '%';
+      const rate = pos / ((performance.now() - t0) / 1000);
+      stat.textContent = `${fmtSize(pos)} of ${fmtSize(size)} · ${fmtSize(rate)}/s · ${fmtDuration((size - pos) / rate)}`;
+    };
     try {
-      for (let off = 0; off < size; off += PIECE) {
-        const end = Math.min(size, off + PIECE) - 1;
-        const buf = await withRetry(async () => {
-          let r;
-          try { r = await fetch(url, { headers: { Range: `bytes=${off}-${end}` } }); } catch { throw new HttpError(0, {}); }
-          if (r.status !== 206 && !(r.status === 200 && off === 0 && end === size - 1)) throw new HttpError(r.status, safeJson(await r.text()));
-          return r.arrayBuffer();
-        });
-        await writable.write({ type: 'write', position: off, data: buf });
-        const done = end + 1;
-        fill.style.width = (done / size * 100).toFixed(1) + '%';
-        const rate = done / ((performance.now() - t0) / 1000);
-        stat.textContent = `${fmtSize(done)} of ${fmtSize(size)} · ${fmtSize(rate)}/s · ${fmtDuration((size - done) / rate)}`;
+      // Stream straight to disk. After a drop or a stall, ask for the rest from
+      // the last byte written — nothing already saved is fetched twice.
+      while (pos < size) {
+        await withRetry(async () => {
+          const ac = new AbortController();
+          let idle = setTimeout(() => ac.abort(), STALL_MS);
+          const kick = () => { clearTimeout(idle); idle = setTimeout(() => ac.abort(), STALL_MS); };
+          try {
+            let r;
+            try { r = await fetch(url, { headers: { Range: `bytes=${pos}-` }, signal: ac.signal }); } catch { throw new HttpError(0, {}); }
+            if (r.status !== 206 && !(r.status === 200 && pos === 0)) throw new HttpError(r.status, safeJson(await r.text()));
+            const reader = r.body.getReader();
+            for (;;) {
+              let chunk;
+              try { chunk = await reader.read(); } catch { throw new HttpError(0, {}); }
+              if (chunk.done) break;
+              kick();
+              await writable.write({ type: 'write', position: pos, data: chunk.value });
+              pos += chunk.value.byteLength;
+              show();
+            }
+            if (pos < size) throw new HttpError(0, {});  // body ended early
+          } finally { clearTimeout(idle); }
+        }, null, (n, e) => { stat.textContent = e.status === 0 ? 'Connection lost — resuming when it’s back…' : `Server hiccup — retrying (${n})…`; });
       }
       await writable.close();
       stat.textContent = `Saved ${fmtSize(size)}`;
@@ -1296,7 +1364,7 @@ function initSharePage() {
       await writable.abort?.().catch(() => {});
       stat.textContent = '';
       prog.classList.add('hidden'); btn.classList.remove('hidden');
-      toast(`Download failed: ${err.message}. Try again — or right-click Download and save normally.`, 'error');
+      toast(`Download failed: ${err.message || 'unknown error'}. Try again — or right-click Download and save normally.`, 'error');
     }
   });
 
@@ -1323,6 +1391,12 @@ $('[data-copy-image]')?.addEventListener('click', async e => {
     toast('Image copied', 'success');
   } catch { toast('Your browser cannot copy images — use Download instead', 'warn'); }
 });
+
+// ── PWA ───────────────────────────────────────────────────────────────────────
+// Installable app; the worker only caches the page shell (see /sw.js).
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+}
 
 // ── Boot ──────────────────────────────────────────────────────────────────────
 // Last, so every top-level let/const above is initialised first.

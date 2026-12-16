@@ -6,11 +6,17 @@
   <div class="share" style="grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr)">
     <div>
       {% if needs_password %}
-      <div class="empty">
-        <svg class="icon icon-xl"><use href="#i-lock"/></svg>
-        <strong>This folder is password protected</strong>
-        <p>Open the individual file links you were sent — each one asks for the password. Zipping a protected folder is disabled by design.</p>
-      </div>
+      <form method="POST" action="/b/{{ bundle.id }}" class="gate">
+        <span class="gate-icon"><svg class="icon icon-lg"><use href="#i-lock"/></svg></span>
+        <h2 class="gate-title">This folder is password protected</h2>
+        <p class="gate-sub">Enter the password to see its {{ bundle.file_count }} file{{ '' if bundle.file_count == 1 else 's' }}, preview them, and download one by one or all at once.</p>
+        <div class="field">
+          <label class="field-label" for="bundle-password">Password</label>
+          <input class="input" type="password" id="bundle-password" name="password" autocomplete="off" autofocus required>
+          <span class="field-error">{{ error or '' }}</span>
+        </div>
+        <button class="btn btn-primary btn-lg btn-block" type="submit"><svg class="icon"><use href="#i-lock"/></svg>Unlock folder</button>
+      </form>
       {% else %}
       <div class="tree">
         {% for m in members %}
@@ -18,9 +24,12 @@
         {% set mt = m.mime_type or '' %}
         <div class="tree-row">
           <svg class="icon"><use href="#{{ 'i-image' if mt.startswith('image/') else 'i-video' if mt.startswith('video/') else 'i-audio' if mt.startswith('audio/') else 'i-file' }}"/></svg>
-          <a href="/f/{{ m.id }}" title="{{ path }}">{% if '/' in path %}<span class="tree-dir">{{ path.rsplit('/', 1)[0] }}/</span>{% endif %}{{ path.rsplit('/', 1)[-1] }}</a>
+          <a href="/f/{{ m.id }}{{ m.q }}" target="_blank" rel="noopener" title="{{ path }}">{% if '/' in path %}<span class="tree-dir">{{ path.rsplit('/', 1)[0] }}/</span>{% endif %}{{ path.rsplit('/', 1)[-1] }}</a>
           <span class="mono muted" style="font-size:12px">{{ m.file_size|filesize }}</span>
-          <a class="icon-btn" href="/f/{{ m.id }}?dl=1" download aria-label="Download {{ path }}"><svg class="icon"><use href="#i-download"/></svg></a>
+          <span class="tree-actions">
+            {% if m.kind %}<a class="icon-btn" href="/f/{{ m.id }}{{ m.q }}" target="_blank" rel="noopener" aria-label="View {{ path }}" title="View in browser"><svg class="icon"><use href="#i-eye"/></svg></a>{% endif %}
+            <a class="icon-btn" href="/f/{{ m.id }}?dl=1{{ m.q|replace('?', '&') }}" download aria-label="Download {{ path }}" title="Download"><svg class="icon"><use href="#i-download"/></svg></a>
+          </span>
         </div>
         {% endfor %}
       </div>
@@ -28,20 +37,22 @@
     </div>
 
     <section class="share-card">
-      <span class="share-icon"><svg class="icon icon-lg"><use href="#i-folder"/></svg></span>
+      <span class="share-icon"><svg class="icon icon-lg"><use href="#{{ 'i-lock' if needs_password else 'i-folder' }}"/></svg></span>
       <h1 class="share-name">{{ bundle.name }}</h1>
       <dl class="facts">
         <dt>Files</dt><dd>{{ bundle.file_count }}</dd>
         <dt>Total size</dt><dd>{{ bundle.total_size|filesize }}</dd>
         <dt>Expires</dt><dd data-expires="{{ bundle.expires_at }}">{{ bundle.expires_at[:16]|replace('T', ' ') }} UTC</dd>
+        {% if bundle.password_hash %}<dt>Access</dt><dd>{{ 'locked' if needs_password else 'unlocked' }}</dd>{% endif %}
       </dl>
       {% if not needs_password %}
       <div class="field">
-        <a class="btn btn-primary btn-lg btn-block" href="/b/{{ bundle.id }}/zip" download><svg class="icon"><use href="#i-download"/></svg>Download all (.zip)</a>
+        <a class="btn btn-primary btn-lg btn-block" href="/b/{{ bundle.id }}/zip{{ zip_q }}" download><svg class="icon"><use href="#i-download"/></svg>Download all (.zip)</a>
         <button class="btn btn-block" type="button" id="share-link"><svg class="icon"><use href="#i-link"/></svg>Copy link</button>
       </div>
+      {% if zip_q %}<p class="note">Unlocked for this visit. The copied link still asks for the password.</p>{% endif %}
       {% endif %}
-      <p class="note">Shared with <a href="/">yeet</a>. Every file was virus-scanned on upload.</p>
+      <p class="note">Shared with <a href="/">yeet</a>. Files are scanned for viruses, but only open what you expected to receive.</p>
     </section>
   </div>
 </div>

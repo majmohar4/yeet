@@ -2,6 +2,7 @@
 {% block title %}{{ file.orig_name }} — yeet{% endblock %}
 
 {% set kind = preview_kind %}
+{% set tq = ('?token=' ~ (token|urlencode)) if token else '' %}
 {% set mt = file.mime_type or '' %}
 {% if mt.startswith('image/') %}{% set ico = 'i-image' %}
 {% elif mt.startswith('video/') %}{% set ico = 'i-video' %}
@@ -14,21 +15,21 @@
   <div class="share{% if not kind %} no-preview{% endif %}" id="share"
        data-id="{{ file.id }}" data-size="{{ file.file_size }}" data-kind="{{ kind or '' }}"
        data-name="{{ file.orig_name }}" data-locked="{{ '1' if needs_password else '0' }}"
-       data-burn="{{ '1' if file.burn_after_read else '0' }}">
+       data-burn="{{ '1' if file.burn_after_read else '0' }}" data-token="{{ token or '' }}">
 
     {% if kind %}
     <div class="share-stage" id="stage">
       {% if needs_password %}
         <div class="preview-note"><svg class="icon icon-xl"><use href="#i-lock"/></svg><span>Unlock to preview</span></div>
       {% elif kind == 'image' %}
-        <img src="/raw/{{ file.id }}" alt="{{ file.orig_name }}">
+        <img src="/raw/{{ file.id }}{{ tq }}" alt="{{ file.orig_name }}">
       {% elif kind == 'video' %}
-        <video src="/raw/{{ file.id }}" controls playsinline preload="metadata"></video>
+        <video src="/raw/{{ file.id }}{{ tq }}" controls playsinline preload="metadata"></video>
       {% elif kind == 'audio' %}
-        <audio src="/raw/{{ file.id }}" controls preload="metadata"></audio>
+        <audio src="/raw/{{ file.id }}{{ tq }}" controls preload="metadata"></audio>
       {% elif kind == 'pdf' %}
         <div class="preview-note"><svg class="icon icon-xl"><use href="#i-doc"/></svg>
-          <a class="btn" href="/raw/{{ file.id }}" target="_blank" rel="noopener"><svg class="icon"><use href="#i-external"/></svg>Open PDF in a new tab</a></div>
+          <a class="btn" href="/raw/{{ file.id }}{{ tq }}" target="_blank" rel="noopener"><svg class="icon"><use href="#i-external"/></svg>Open PDF in a new tab</a></div>
       {% elif kind == 'text' %}
         <pre id="text-preview" data-src="/raw/{{ file.id }}">Loading…</pre>
       {% endif %}
@@ -66,7 +67,7 @@
       {% endif %}
 
       <div id="dl-actions" class="field{% if needs_password %} hidden{% endif %}">
-        <a class="btn btn-primary btn-lg btn-block" id="dl-btn" href="/f/{{ file.id }}?dl=1" download>
+        <a class="btn btn-primary btn-lg btn-block" id="dl-btn" href="/f/{{ file.id }}?dl=1{{ ('&token=' ~ (token|urlencode)) if token else '' }}" download>
           <svg class="icon"><use href="#i-download"/></svg>Download
         </a>
         <div class="dl-progress hidden" id="dl-progress">

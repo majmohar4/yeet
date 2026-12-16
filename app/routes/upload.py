@@ -79,6 +79,10 @@ async def spool(upload: UploadFile, max_bytes: int | None) -> tuple[Path | JSONR
         if storage.is_disk_full_error(exc):
             return ingest.disk_full_response(), 0
         raise
+    except BaseException:
+        # Client gone, task cancelled, anything else: never leave the spool behind.
+        path.unlink(missing_ok=True)
+        raise
     return path, size
 
 

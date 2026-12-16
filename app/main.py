@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -163,6 +163,20 @@ async def clipboard_view(request: Request, item_id: str):
             "storage_blocked": False,
         },
     )
+
+
+# PWA: the worker must be served from the root so its scope covers the whole
+# site, and both files are revalidated on every load so updates roll out.
+@app.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    return FileResponse("app/static/sw.js", media_type="text/javascript",
+                        headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def web_manifest():
+    return FileResponse("app/static/manifest.webmanifest", media_type="application/manifest+json",
+                        headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/health")

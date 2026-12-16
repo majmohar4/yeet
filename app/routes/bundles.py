@@ -6,19 +6,20 @@ own UUID on disk, own ClamAV scan, own expires_at). The `bundles` row holds the
 shared metadata (name, password, expiry, owner). Member files carry `bundle_id`
 and `bundle_path` so the listing can rebuild a directory tree.
 """
+import asyncio
 import logging
 import os
 import re
 import uuid
 import zipfile
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 import bcrypt
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
-from app.config import settings
 from app.database import get_db
 from app.middleware.rate_limit import (
     _client_ip,
@@ -27,14 +28,11 @@ from app.middleware.rate_limit import (
     peek_bypass_code,
     record_bandwidth,
 )
+from app.routes import download
 from app.routes.files import annotate_ownership, owns, visibility
 from app.routes.upload import ALLOWED_EXTENSIONS, _check_extension
 from app.services import concurrent, ingest, storage, tiers
-from app.services.config_manager import (
-    get_file_expiry_hours,
-    get_max_file_size,
-    get_storage_limit,
-)
+from app.services.config_manager import get_storage_limit
 
 logger = logging.getLogger("yeet.bundles")
 router = APIRouter()
@@ -224,16 +222,7 @@ async def _discard_bundle(bundle_id: str) -> None:
     await db.commit()
 
 
-@router.get("/b/{bundle_id}")
-async def view_bundle(request: Request, bundle_id: str):
-    bundle_id = _safe_id(bundle_id)
-    if not bundle_id:
-        return templates.TemplateResponse(
-            "error.html",
-            {"request": request, "status": 404, "message": "Bundle not found."},
-            status_code=404,
-        )
-
+async def _active_bundle(bundle_id: str) -> dict | None:
     db = await get_db()
     now = datetime.now(timezone.utc).isoformat()
     async with db.execute(
@@ -242,47 +231,89 @@ async def view_bundle(request: Request, bundle_id: str):
         (bundle_id, now),
     ) as cur:
         b = await cur.fetchone()
+    return dict(b) if b else None
 
-    if not b:
-        return templates.TemplateResponse(
-            "error.html",
-            {"request": request, "status": 404,
-             "message": "Bundle not found or has expired."},
-            status_code=404,
-        )
 
-    bundle = dict(b)
+def _bundle_page(request: Request, bundle: dict, members: list[dict], *,
+                 locked: bool, token: str = "", error: str = "",
+                 status: int = 200) -> Response:
+    # A protected folder's members inherit its password; once the folder is
+    # unlocked each member link carries its own signed token, so viewing and
+    # downloading single files works without typing the password again.
+    for m in members:
+        m["kind"] = download.preview_kind(m)
+        m["q"] = f"?token={quote(download._make_dl_token(m['id']))}" if token else ""
+    return templates.TemplateResponse(
+        "bundle_view.html",
+        {"request": request, "bundle": bundle, "members": members,
+         "needs_password": locked, "error": error,
+         "zip_q": f"?token={quote(token)}" if token else ""},
+        status_code=status,
+        headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
+    )
 
-    if bundle["password_hash"]:
-        # Members are protected too — show password gate.
-        return templates.TemplateResponse(
-            "bundle_view.html",
-            {"request": request, "bundle": bundle, "members": [],
-             "needs_password": True, "expiry_hours": get_file_expiry_hours(),
-             "max_file_mb": get_max_file_size() // 1_048_576,
-             "storage_blocked": False},
-        )
 
+async def _bundle_members(bundle_id: str) -> list[dict]:
+    db = await get_db()
     async with db.execute(
         "SELECT id, orig_name, file_size, mime_type, bundle_path, scan_status "
         "FROM files WHERE bundle_id=? AND archived_at IS NULL "
         "ORDER BY bundle_path",
         (bundle_id,),
     ) as cur:
-        members = [dict(r) for r in await cur.fetchall()]
+        return [dict(r) for r in await cur.fetchall()]
 
+
+def _not_found(request: Request) -> Response:
     return templates.TemplateResponse(
-        "bundle_view.html",
-        {"request": request, "bundle": bundle, "members": members,
-         "needs_password": False,
-         "expiry_hours": get_file_expiry_hours(),
-         "max_file_mb": get_max_file_size() // 1_048_576,
-         "storage_blocked": False},
+        "error.html",
+        {"request": request, "status": 404, "message": "Folder not found or has expired."},
+        status_code=404,
     )
 
 
+@router.get("/b/{bundle_id}")
+async def view_bundle(request: Request, bundle_id: str, token: str = ""):
+    bundle_id = _safe_id(bundle_id)
+    bundle = await _active_bundle(bundle_id) if bundle_id else None
+    if not bundle:
+        return _not_found(request)
+
+    if bundle["password_hash"] and not download.verify_bundle_token(bundle_id, token):
+        return _bundle_page(request, bundle, [], locked=True)
+    return _bundle_page(request, bundle, await _bundle_members(bundle_id), locked=False,
+                        token=token if bundle["password_hash"] else "")
+
+
+@router.post("/b/{bundle_id}")
+async def unlock_bundle(request: Request, bundle_id: str, password: str = Form(default="")):
+    bundle_id = _safe_id(bundle_id)
+    bundle = await _active_bundle(bundle_id) if bundle_id else None
+    if not bundle:
+        return _not_found(request)
+    if not bundle["password_hash"]:
+        return RedirectResponse(f"/b/{bundle_id}", status_code=303)
+
+    ip = _client_ip(request)
+    if download.password_locked(ip):
+        return _bundle_page(request, bundle, [], locked=True, status=429,
+                            error="Too many wrong passwords. Try again in a few minutes.")
+    ok = bool(password) and await asyncio.to_thread(
+        bcrypt.checkpw, password[:256].encode(), bundle["password_hash"].encode()
+    )
+    if not ok:
+        download.password_failed(ip)
+        await _audit(ip, request.headers.get("user-agent", ""), "download_bad_password",
+                     bundle_id)
+        return _bundle_page(request, bundle, [], locked=True, status=403,
+                            error="Incorrect password.")
+    # Redirect to a GET so a reload doesn't resubmit the password.
+    token = download.make_bundle_token(bundle_id)
+    return RedirectResponse(f"/b/{bundle_id}?token={quote(token)}", status_code=303)
+
+
 @router.get("/b/{bundle_id}/zip")
-async def download_bundle_zip(request: Request, bundle_id: str):
+async def download_bundle_zip(request: Request, bundle_id: str, token: str = ""):
     bundle_id = _safe_id(bundle_id)
     if not bundle_id:
         return JSONResponse({"error": "Not found."}, status_code=404)
@@ -297,7 +328,7 @@ async def download_bundle_zip(request: Request, bundle_id: str):
         b = await cur.fetchone()
     if not b:
         return JSONResponse({"error": "Not found or expired."}, status_code=404)
-    if b[2]:
+    if b[2] and not download.verify_bundle_token(bundle_id, token):
         return JSONResponse({"error": "Password required."}, status_code=403)
 
     async with db.execute(

@@ -40,6 +40,43 @@ _PREVIEW_BOT_RE = re.compile(
 _RAW_CSP = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline';"
 
 
+def make_bundle_token(bundle_id: str) -> str:
+    # Own namespace: a folder token must never verify as a file token.
+    return _make_dl_token(f"bundle-{bundle_id}")
+
+
+def verify_bundle_token(bundle_id: str, token: str | None) -> bool:
+    return _verify_dl_token(f"bundle-{bundle_id}", token)
+
+
+# Wrong download/folder passwords: per-IP lockout held in memory (one process).
+# bcrypt alone only slows guessing; this caps it at PW_MAX tries per window.
+_pw_fails: dict[str, list[float]] = {}
+PW_MAX, PW_WINDOW = 10, 900
+
+
+def password_locked(ip: str) -> int:
+    """Seconds this IP must wait before another password attempt, else 0."""
+    now = time.monotonic()
+    recent = [t for t in _pw_fails.get(ip, []) if now - t < PW_WINDOW]
+    if recent:
+        _pw_fails[ip] = recent
+    else:
+        _pw_fails.pop(ip, None)
+    return int(PW_WINDOW - (now - recent[0])) + 1 if len(recent) >= PW_MAX else 0
+
+
+def password_failed(ip: str) -> None:
+    now = time.monotonic()
+    _pw_fails.setdefault(ip, []).append(now)
+    if len(_pw_fails) > 10_000:
+        for k in [k for k, v in _pw_fails.items() if not v or now - v[-1] > PW_WINDOW]:
+            _pw_fails.pop(k, None)
+
+
+_LOCKED_MSG = "Too many wrong passwords. Try again in a few minutes."
+
+
 def _make_dl_token(file_id: str) -> str:
     exp = int(time.time()) + _TOKEN_TTL
     msg = f"{file_id}:{exp}".encode()
@@ -108,8 +145,12 @@ _TEXT_EXTS = {
 }
 
 
+def preview_kind(record: dict) -> str | None:
+    return _preview_kind(record)
+
+
 def _landing(request: Request, record: dict, *, needs_password: bool,
-             error: str | None = None, status: int = 200) -> Response:
+             error: str | None = None, status: int = 200, token: str = "") -> Response:
     max_dl = record.get("max_downloads")
     left = None
     if max_dl:
@@ -121,6 +162,9 @@ def _landing(request: Request, record: dict, *, needs_password: bool,
             "file": record,
             "needs_password": needs_password,
             "error": error,
+            # Already unlocked (e.g. opened from an unlocked folder): previews
+            # and the download button need the token too.
+            "token": token if not needs_password else "",
             "preview_kind": None if record.get("burn_after_read") else _preview_kind(record),
             "downloads_left": left,
             "dangerous": _ext(record["orig_name"]) in EXECUTABLE_EXTENSIONS,
@@ -148,7 +192,8 @@ async def download_page(
     is_bot = bool(_PREVIEW_BOT_RE.search(request.headers.get("user-agent", "")))
 
     if _wants_page(request) or (record.get("burn_after_read") and is_bot):
-        return _landing(request, record, needs_password=not unlocked)
+        return _landing(request, record, needs_password=not unlocked,
+                        token=token if record["password_hash"] and unlocked else "")
     if not unlocked:
         return _landing(request, record, needs_password=True, status=401)
     return await _serve_file(request, record)
@@ -168,10 +213,14 @@ async def download_with_password(
         return _error(request, 404, "This file doesn't exist or has expired.")
 
     if record["password_hash"]:
+        ip = _client_ip(request)
+        if password_locked(ip):
+            return _landing(request, record, needs_password=True, error=_LOCKED_MSG, status=429)
         if not password or not bcrypt.checkpw(
             password.encode(), record["password_hash"].encode()
         ):
-            await _audit(_client_ip(request), request, "download_bad_password", file_id)
+            password_failed(ip)
+            await _audit(ip, request, "download_bad_password", file_id)
             return _landing(request, record, needs_password=True,
                             error="Incorrect password.", status=403)
         if "text/html" in request.headers.get("accept", ""):
@@ -202,10 +251,14 @@ async def verify_password(body: VerifyPasswordRequest, request: Request):
         return JSONResponse({"success": True, "download_url": f"/f/{file_id}?dl=1",
                              "token": ""})
 
+    ip = _client_ip(request)
+    if password_locked(ip):
+        return JSONResponse({"success": False, "error": _LOCKED_MSG}, status_code=429)
     if not body.password or not bcrypt.checkpw(
         body.password.encode(), record["password_hash"].encode()
     ):
-        await _audit(_client_ip(request), request, "download_bad_password", file_id)
+        password_failed(ip)
+        await _audit(ip, request, "download_bad_password", file_id)
         return JSONResponse({"success": False, "error": "Incorrect password."})
 
     token = _make_dl_token(file_id)
