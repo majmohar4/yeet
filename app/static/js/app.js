@@ -1358,13 +1358,18 @@ function initSharePage() {
     }
   });
 
-  // Password in the link (#pw=…): unlock straight away, as if it was typed.
-  const linkPw = hashPassword();
-  if (linkPw && form) {
+  // Password in the link (#pw=…): unlock straight away, as if it was typed —
+  // on load, or when the link is pasted into this already-open page.
+  const unlockFromLink = () => {
+    const linkPw = hashPassword();
+    if (!linkPw || !form?.isConnected) return;
+    document.documentElement.classList.add('pw-auto');
     $('#dl-password').value = linkPw;
     if (form.requestSubmit) form.requestSubmit();
     else form.dispatchEvent(new Event('submit', { cancelable: true }));
-  }
+  };
+  unlockFromLink();
+  addEventListener('hashchange', unlockFromLink);
 
   // Big files: stream straight to disk where the browser allows it (Chromium's
   // file picker) and resume from the last byte after a dropped connection.
@@ -1432,6 +1437,16 @@ function initSharePage() {
 
 // ── Folder + clipboard pages ──────────────────────────────────────────────────
 if (!share || !share.dataset.id) {
+  // Link with #pw= pasted while this folder's gate is already open: the browser
+  // only changes the hash (no reload), so the inline auto-submit never runs.
+  const gate = $('form.gate');
+  if (gate) addEventListener('hashchange', () => {
+    const pw = hashPassword();
+    if (!pw) return;
+    document.documentElement.classList.add('pw-auto');
+    gate.password.value = pw;
+    gate.submit();
+  });
   $('#share-link')?.addEventListener('click', () => {
     // The uploader's own browser remembers a "password in the link" choice.
     const url = withPw(location.origin + location.pathname, linkPwMap()[location.pathname]?.pw);

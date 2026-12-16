@@ -21,7 +21,7 @@
       <script>
         (function () {  // password in the link: submit at once, before the page finishes loading
           var pw = new URLSearchParams(location.hash.slice(1)).get('pw');
-          if (pw === null) return;
+          if (!pw) return;
           history.replaceState(null, '', location.pathname + location.search);
           var f = document.currentScript.previousElementSibling;
           f.password.value = pw;
