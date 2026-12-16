@@ -926,3 +926,7 @@ div.unlocking-view[role=status]:not(.small) {
 }
 .preview-note .spin { width: 28px; height: 28px; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* Masked password fields that password managers leave alone (see revealPw). */
+.pw-mask { -webkit-text-security: disc; text-security: disc; }
+.pw-mask.revealed { -webkit-text-security: none; text-security: none; }

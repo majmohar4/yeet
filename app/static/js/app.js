@@ -273,6 +273,16 @@ function linkWithPw(res, opts, kind) {
   return { ...res, url: withPw(res.url, opts.password) };
 }
 
+// Password fields are masked text inputs (.pw-mask), not type="password", so
+// browsers and password managers don't offer to save share passwords. Browsers
+// without -webkit-text-security fall back to a real password field.
+const PW_MASK_OK = CSS.supports?.('-webkit-text-security', 'disc');
+if (!PW_MASK_OK) $$('.pw-mask').forEach(el => { el.type = 'password'; });
+function revealPw(el, on) {
+  el.classList.toggle('revealed', on);
+  if (!PW_MASK_OK) el.type = on ? 'text' : 'password';
+}
+
 function waitOnline() {
   if (navigator.onLine !== false) return Promise.resolve();
   return new Promise(res => addEventListener('online', res, { once: true }));
@@ -473,11 +483,11 @@ function initUploadPage() {
   syncChips();
 
   // Password helpers
-  $('#dz-show-pw')?.addEventListener('click', () => { pwInput.type = pwInput.type === 'password' ? 'text' : 'password'; });
+  $('#dz-show-pw')?.addEventListener('click', () => revealPw(pwInput, !pwInput.classList.contains('revealed')));
   $('#dz-gen-pw')?.addEventListener('click', async () => {
     const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
     pwInput.value = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => chars[b % chars.length]).join('');
-    pwInput.type = 'text';
+    revealPw(pwInput, true);
     syncPwLink();
     if (await copyText(pwInput.value)) toast('Password generated and copied — send it separately from the link', 'success');
   });

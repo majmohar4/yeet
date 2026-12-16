@@ -62,7 +62,7 @@
       <div class="unlocking-view small" role="status"><span class="spin" aria-hidden="true"></span>Unlocking…</div>
       <form method="POST" action="/f/{{ file.id }}" class="field locked-view" id="unlock-form">
         <label class="field-label" for="dl-password">Password</label>
-        <input class="input" type="password" id="dl-password" name="password" autocomplete="off" autofocus required>
+        <input class="input pw-mask" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" id="dl-password" name="password" autofocus required>
         <span class="field-error" id="unlock-error">{{ error or '' }}</span>
         <button class="btn btn-primary btn-lg btn-block" type="submit"><svg class="icon"><use href="#i-lock"/></svg>Unlock</button>
       </form>

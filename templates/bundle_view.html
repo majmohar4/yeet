@@ -13,7 +13,7 @@
         <p class="gate-sub">Enter the password to see its {{ bundle.file_count }} file{{ '' if bundle.file_count == 1 else 's' }}, preview them, and download one by one or all at once.</p>
         <div class="field">
           <label class="field-label" for="bundle-password">Password</label>
-          <input class="input" type="password" id="bundle-password" name="password" autocomplete="off" autofocus required>
+          <input class="input pw-mask" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other" id="bundle-password" name="password" autofocus required>
           <span class="field-error">{{ error or '' }}</span>
         </div>
         <button class="btn btn-primary btn-lg btn-block" type="submit"><svg class="icon"><use href="#i-lock"/></svg>Unlock folder</button>
