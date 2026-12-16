@@ -7,6 +7,7 @@ Admin tests require YEET_TEST_ADMIN_PASSWORD.
 """
 
 import io
+import re
 import os
 import sqlite3
 import time
@@ -1220,3 +1221,34 @@ def test_my_uploads_scoped_to_session(client):
     other = client.get("/api/uploads", headers={"X-Session-ID": "scope-b"}).json()["uploads"]
     assert all(u["id"] != uid for u in other)
     client.delete(f"/api/uploads/{uid}")
+
+
+def test_folder_zip_selection_and_owner_removes_member(client):
+    """Download-selected zips only the chosen files; only the owner may remove one."""
+    import zipfile
+    session = f"zq-owner-{uuid.uuid4().hex}"
+    r = client.post(
+        "/upload-bundle",
+        files=[("files", ("zq-a.txt", io.BytesIO(b"aaa"), "text/plain")),
+               ("files", ("zq-b.txt", io.BytesIO(b"bbb"), "text/plain"))],
+        data={"paths": "box/zq-a.txt\nbox/zq-b.txt", "session_id": session},
+    )
+    assert r.status_code == 201, r.text
+    bid = r.json()["id"]
+    page = client.get(f"/b/{bid}").text
+    import json
+    data = json.loads(re.search(r'<script type="application/json" id="fm-data">(.*?)</script>', page, re.S).group(1))
+    a_id = next(it["id"] for it in data if it["path"] == "box/zq-a.txt")
+
+    z = client.get(f"/b/{bid}/zip", params={"ids": a_id})
+    assert z.status_code == 200
+    names = zipfile.ZipFile(io.BytesIO(z.content)).namelist()
+    assert names == ["box/zq-a.txt"]
+
+    other = client.delete(f"/api/bundles/{bid}/files/{a_id}", headers={"X-Session-ID": "someone-else"})
+    assert other.status_code == 403
+    mine = client.delete(f"/api/bundles/{bid}/files/{a_id}", headers={"X-Session-ID": session})
+    assert mine.status_code == 200 and mine.json()["file_count"] == 1
+    assert client.get(f"/f/{a_id}", params={"dl": 1}).status_code in (404, 410)
+    names = zipfile.ZipFile(io.BytesIO(client.get(f"/b/{bid}/zip").content)).namelist()
+    assert names == ["box/zq-b.txt"]

@@ -240,13 +240,18 @@ def _bundle_page(request: Request, bundle: dict, members: list[dict], *,
     # A protected folder's members inherit its password; once the folder is
     # unlocked each member link carries its own signed token, so viewing and
     # downloading single files works without typing the password again.
+    items = []
     for m in members:
         m["kind"] = download.preview_kind(m)
-        m["q"] = f"?token={quote(download._make_dl_token(m['id']))}" if token else ""
+        t = download._make_dl_token(m["id"]) if token else ""
+        m["q"] = f"?token={quote(t)}" if t else ""
+        items.append({"id": m["id"], "path": m["bundle_path"] or m["orig_name"],
+                      "size": m["file_size"], "mime": m["mime_type"] or "",
+                      "kind": m["kind"], "token": t})
     return templates.TemplateResponse(
         "bundle_view.html",
         {"request": request, "bundle": bundle, "members": members,
-         "needs_password": locked, "error": error,
+         "needs_password": locked, "error": error, "items": items, "folder_token": token,
          "zip_q": f"?token={quote(token)}" if token else ""},
         status_code=status,
         headers={"Cache-Control": "no-store", "X-Robots-Tag": "noindex"},
@@ -313,7 +318,7 @@ async def unlock_bundle(request: Request, bundle_id: str, password: str = Form(d
 
 
 @router.get("/b/{bundle_id}/zip")
-async def download_bundle_zip(request: Request, bundle_id: str, token: str = ""):
+async def download_bundle_zip(request: Request, bundle_id: str, token: str = "", ids: str = ""):
     bundle_id = _safe_id(bundle_id)
     if not bundle_id:
         return JSONResponse({"error": "Not found."}, status_code=404)
@@ -338,6 +343,11 @@ async def download_bundle_zip(request: Request, bundle_id: str, token: str = "")
     ) as cur:
         members = await cur.fetchall()
 
+    # "Download selected": a comma-separated subset of member ids.
+    wanted = {i for i in ids.split(",") if _safe_id(i)} if ids else None
+    if wanted is not None:
+        members = [m for m in members if m[0] in wanted]
+
     if not members:
         return JSONResponse({"error": "Empty bundle."}, status_code=404)
 
@@ -361,10 +371,11 @@ async def download_bundle_zip(request: Request, bundle_id: str, token: str = "")
     )
     await db.commit()
 
+    name = (b[1] or "folder") + (" (selection)" if wanted is not None else "") + ".zip"
     return StreamingResponse(
         _stream_zip(entries),
         media_type="application/zip",
-        headers={"Content-Disposition": storage.content_disposition((b[1] or "folder") + ".zip")},
+        headers={"Content-Disposition": storage.content_disposition(name)},
     )
 
 
@@ -453,6 +464,51 @@ async def delete_bundle(request: Request, bundle_id: str):
     await db.execute("UPDATE bundles SET archived_at=? WHERE id=?", (now, bundle_id))
     await db.commit()
     return JSONResponse({"ok": True, "deleted_files": len(member_ids)})
+
+
+@router.delete("/api/bundles/{bundle_id}/files/{file_id}")
+async def delete_bundle_member(request: Request, bundle_id: str, file_id: str):
+    """Owner removes one file from a published folder."""
+    bundle_id, file_id = _safe_id(bundle_id), _safe_id(file_id)
+    session = request.headers.get("X-Session-ID", "").strip()
+    if not bundle_id or not file_id:
+        return JSONResponse({"error": "Not found."}, status_code=404)
+    if not session:
+        return JSONResponse({"error": "Forbidden."}, status_code=403)
+
+    db = await get_db()
+    async with db.execute(
+        "SELECT uploader_session FROM bundles WHERE id=? AND archived_at IS NULL AND pending=0",
+        (bundle_id,),
+    ) as cur:
+        row = await cur.fetchone()
+    if not row:
+        return JSONResponse({"error": "Not found."}, status_code=404)
+    if not owns(session, row[0]):
+        return JSONResponse({"error": "Forbidden."}, status_code=403)
+    async with db.execute(
+        "SELECT id FROM files WHERE id=? AND bundle_id=? AND archived_at IS NULL",
+        (file_id, bundle_id),
+    ) as cur:
+        if not await cur.fetchone():
+            return JSONResponse({"error": "Not found."}, status_code=404)
+
+    now = datetime.now(timezone.utc).isoformat()
+    await storage.archive_file(file_id)
+    await db.execute("UPDATE files SET archived_at=? WHERE id=?", (now, file_id))
+    async with db.execute(
+        "SELECT COUNT(*), COALESCE(SUM(file_size), 0) FROM files "
+        "WHERE bundle_id=? AND archived_at IS NULL",
+        (bundle_id,),
+    ) as cur:
+        count, total = await cur.fetchone()
+    if count:
+        await db.execute("UPDATE bundles SET file_count=?, total_size=? WHERE id=?",
+                         (count, total, bundle_id))
+    else:  # last file gone: the folder goes too
+        await db.execute("UPDATE bundles SET archived_at=? WHERE id=?", (now, bundle_id))
+    await db.commit()
+    return JSONResponse({"ok": True, "file_count": count, "total_size": total})
 
 
 @router.get("/api/bundles/all")

@@ -3,9 +3,9 @@
 
 {% block content %}
 <div class="page">
+  {% if needs_password %}
   <div class="share" style="grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr)">
     <div>
-      {% if needs_password %}
       <form method="POST" action="/b/{{ bundle.id }}" class="gate">
         <span class="gate-icon"><svg class="icon icon-lg"><use href="#i-lock"/></svg></span>
         <h2 class="gate-title">This folder is password protected</h2>
@@ -17,43 +17,87 @@
         </div>
         <button class="btn btn-primary btn-lg btn-block" type="submit"><svg class="icon"><use href="#i-lock"/></svg>Unlock folder</button>
       </form>
-      {% else %}
-      <div class="tree">
-        {% for m in members %}
-        {% set path = m.bundle_path or m.orig_name %}
-        {% set mt = m.mime_type or '' %}
-        <div class="tree-row">
-          <svg class="icon"><use href="#{{ 'i-image' if mt.startswith('image/') else 'i-video' if mt.startswith('video/') else 'i-audio' if mt.startswith('audio/') else 'i-file' }}"/></svg>
-          <a href="/f/{{ m.id }}{{ m.q }}" target="_blank" rel="noopener" title="{{ path }}">{% if '/' in path %}<span class="tree-dir">{{ path.rsplit('/', 1)[0] }}/</span>{% endif %}{{ path.rsplit('/', 1)[-1] }}</a>
-          <span class="mono muted" style="font-size:12px">{{ m.file_size|filesize }}</span>
-          <span class="tree-actions">
-            {% if m.kind %}<a class="icon-btn" href="/f/{{ m.id }}{{ m.q }}" target="_blank" rel="noopener" aria-label="View {{ path }}" title="View in browser"><svg class="icon"><use href="#i-eye"/></svg></a>{% endif %}
-            <a class="icon-btn" href="/f/{{ m.id }}?dl=1{{ m.q|replace('?', '&') }}" download aria-label="Download {{ path }}" title="Download"><svg class="icon"><use href="#i-download"/></svg></a>
-          </span>
-        </div>
-        {% endfor %}
-      </div>
-      {% endif %}
     </div>
-
     <section class="share-card">
-      <span class="share-icon"><svg class="icon icon-lg"><use href="#{{ 'i-lock' if needs_password else 'i-folder' }}"/></svg></span>
+      <span class="share-icon"><svg class="icon icon-lg"><use href="#i-lock"/></svg></span>
       <h1 class="share-name">{{ bundle.name }}</h1>
       <dl class="facts">
         <dt>Files</dt><dd>{{ bundle.file_count }}</dd>
         <dt>Total size</dt><dd>{{ bundle.total_size|filesize }}</dd>
         <dt>Expires</dt><dd data-expires="{{ bundle.expires_at }}">{{ bundle.expires_at[:16]|replace('T', ' ') }} UTC</dd>
-        {% if bundle.password_hash %}<dt>Access</dt><dd>{{ 'locked' if needs_password else 'unlocked' }}</dd>{% endif %}
       </dl>
-      {% if not needs_password %}
-      <div class="field">
-        <a class="btn btn-primary btn-lg btn-block" href="/b/{{ bundle.id }}/zip{{ zip_q }}" download><svg class="icon"><use href="#i-download"/></svg>Download all (.zip)</a>
-        <button class="btn btn-block" type="button" id="share-link"><svg class="icon"><use href="#i-link"/></svg>Copy link</button>
-      </div>
-      {% if zip_q %}<p class="note">Unlocked for this visit. The copied link still asks for the password.</p>{% endif %}
-      {% endif %}
       <p class="note">Shared with <a href="/">yeet</a>. Files are scanned for viruses, but only open what you expected to receive.</p>
     </section>
   </div>
+  {% else %}
+  <section class="fm-wrap" aria-labelledby="fm-title">
+    <header class="fm-head">
+      <span class="fm-head-icon"><svg class="icon icon-lg"><use href="#i-folder"/></svg></span>
+      <div class="fm-head-text">
+        <h1 class="fm-title" id="fm-title">{{ bundle.name }}</h1>
+        <div class="fm-meta">
+          <span id="fm-count">{{ bundle.file_count }} file{{ '' if bundle.file_count == 1 else 's' }}</span>
+          <span id="fm-size">{{ bundle.total_size|filesize }}</span>
+          <span>Expires <span data-expires="{{ bundle.expires_at }}">{{ bundle.expires_at[:16]|replace('T', ' ') }} UTC</span></span>
+          {% if bundle.password_hash %}<span class="tag"><svg class="icon"><use href="#i-lock"/></svg>unlocked</span>{% endif %}
+          <span class="tag you hidden" id="fm-owner">yours</span>
+        </div>
+      </div>
+      <div class="fm-head-actions">
+        <button class="btn" type="button" id="share-link"><svg class="icon"><use href="#i-link"/></svg>Copy link</button>
+        <a class="btn btn-primary" href="/b/{{ bundle.id }}/zip{{ zip_q }}" download><svg class="icon"><use href="#i-download"/></svg>Download all</a>
+        <button class="icon-btn danger hidden" type="button" id="fm-delete-folder" aria-label="Delete folder" title="Delete folder"><svg class="icon"><use href="#i-trash"/></svg></button>
+      </div>
+    </header>
+
+    <div class="fm" id="fm" data-id="{{ bundle.id }}" data-name="{{ bundle.name }}" data-token="{{ folder_token or '' }}">
+      <div class="fm-bar">
+        <nav class="crumbs" id="fm-crumbs" aria-label="Folder path"></nav>
+        <div class="fm-tools">
+          <label class="search"><span class="sr-only">Search this folder</span>
+            <svg class="icon"><use href="#i-search"/></svg>
+            <input class="input" id="fm-search" type="search" placeholder="Search" autocomplete="off">
+          </label>
+          <select class="select" id="fm-sort" aria-label="Sort">
+            <option value="name">Name</option>
+            <option value="size">Largest</option>
+            <option value="type">Type</option>
+          </select>
+          <div class="segmented small" id="fm-view" role="group" aria-label="View">
+            <button type="button" data-view="list" aria-pressed="true" aria-label="List view" title="List"><svg class="icon"><use href="#i-list"/></svg></button>
+            <button type="button" data-view="grid" aria-pressed="false" aria-label="Grid view" title="Grid"><svg class="icon"><use href="#i-grid"/></svg></button>
+          </div>
+        </div>
+      </div>
+      <div class="fm-select hidden" id="fm-select" aria-live="polite">
+        <span id="fm-select-text"></span>
+        <span class="spacer"></span>
+        <a class="btn btn-sm btn-primary" id="fm-zip-selected" href="#" download><svg class="icon"><use href="#i-download"/></svg>Download selected</a>
+        <button class="btn btn-sm hidden" type="button" id="fm-delete-selected"><svg class="icon"><use href="#i-trash"/></svg>Delete</button>
+        <button class="btn btn-sm btn-quiet" type="button" id="fm-clear">Clear</button>
+      </div>
+
+      <div id="fm-body">
+        {# Without JavaScript: a plain list that still works. #}
+        <div class="tree">
+          {% for m in members %}
+          {% set path = m.bundle_path or m.orig_name %}
+          <div class="tree-row">
+            <svg class="icon"><use href="#i-file"/></svg>
+            <a href="/f/{{ m.id }}{{ m.q }}" target="_blank" rel="noopener" title="{{ path }}">{% if '/' in path %}<span class="tree-dir">{{ path.rsplit('/', 1)[0] }}/</span>{% endif %}{{ path.rsplit('/', 1)[-1] }}</a>
+            <span class="mono muted" style="font-size:12px">{{ m.file_size|filesize }}</span>
+            <span class="tree-actions">
+              {% if m.kind %}<a class="icon-btn" href="/f/{{ m.id }}{{ m.q }}" target="_blank" rel="noopener" aria-label="View {{ path }}"><svg class="icon"><use href="#i-eye"/></svg></a>{% endif %}
+              <a class="icon-btn" href="/f/{{ m.id }}?dl=1{{ m.q|replace('?', '&') }}" download aria-label="Download {{ path }}"><svg class="icon"><use href="#i-download"/></svg></a>
+            </span>
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    <p class="note fm-note">Shared with <a href="/">yeet</a>. Files are scanned for viruses, but only open what you expected to receive.{% if zip_q %} Unlocked for this visit — the copied link still asks for the password.{% endif %}</p>
+  </section>
+  <script type="application/json" id="fm-data">{{ items|tojson }}</script>
+  {% endif %}
 </div>
 {% endblock %}

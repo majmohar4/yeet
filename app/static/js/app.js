@@ -248,6 +248,31 @@ function rememberUpload(fp, id) {
 function forgetUpload(fp) { const m = resumeMap(); delete m[fp]; store.set(RESUME_KEY, JSON.stringify(m)); }
 const fingerprint = (f, extra = '') => [f.name, f.size, f.lastModified, extra].join('|');
 
+// "Password in the link": the password rides in the URL fragment (#pw=…), which
+// browsers never send to the server — so it stays out of server and proxy logs
+// and Referer headers. The uploader's browser remembers it per link so the file
+// list's copy button can include it again; nothing is stored server-side.
+const LINKPW_KEY = 'yeet_link_pw';
+function linkPwMap() { return safeJson(store.get(LINKPW_KEY, '{}')) || {}; }
+function rememberLinkPw(path, pw) {
+  const m = linkPwMap();
+  m[path] = { pw, t: Date.now() };
+  for (const [k, v] of Object.entries(m)) if (Date.now() - v.t > 8 * 86400_000) delete m[k];
+  store.set(LINKPW_KEY, JSON.stringify(m));
+}
+const withPw = (url, pw) => pw ? `${url}#pw=${encodeURIComponent(pw)}` : url;
+function hashPassword() {
+  const pw = new URLSearchParams(location.hash.slice(1)).get('pw');
+  if (pw !== null) history.replaceState(null, '', location.pathname + location.search);
+  return pw;
+}
+// Called once an upload finishes: put the password into its link if asked to.
+function linkWithPw(res, opts, kind) {
+  if (!opts?.pw_in_link || !opts.password || !res?.url) return res;
+  rememberLinkPw(`/${kind}/${res.id}`, opts.password);
+  return { ...res, url: withPw(res.url, opts.password) };
+}
+
 function waitOnline() {
   if (navigator.onLine !== false) return Promise.resolve();
   return new Promise(res => addEventListener('online', res, { once: true }));
@@ -453,10 +478,17 @@ function initUploadPage() {
     const chars = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
     pwInput.value = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => chars[b % chars.length]).join('');
     pwInput.type = 'text';
+    syncPwLink();
     if (await copyText(pwInput.value)) toast('Password generated and copied — send it separately from the link', 'success');
   });
 
+  const pwLink = $('#dz-pw-link'), pwLinkRow = $('#pw-link-row');
+  const syncPwLink = () => pwLinkRow?.classList.toggle('hidden', !pwInput?.value);
+  pwInput?.addEventListener('input', syncPwLink);
+  syncPwLink();
+
   const options = () => ({
+    pw_in_link: !!(pwInput?.value && pwLink?.checked),
     password: pwInput?.value || '',
     expiry_hours: expiry,
     burn: burnInput?.checked ? 1 : 0,
@@ -720,7 +752,7 @@ function initUploadPage() {
             job.succeed(res, 'Finished — ' + spec.name);
           } else if (spec.kind === 'folder') await runFolder(job, ctrl.signal);
           else {
-            const res = await uploadOne(spec.file, spec.opts, job, ctrl.signal);
+            const res = linkWithPw(await uploadOne(spec.file, spec.opts, job, ctrl.signal), spec.opts, 'f');
             const copied = await copyText(res.url);
             job.succeed(res, copied ? 'Uploaded — link copied' : 'Uploaded');
           }
@@ -798,7 +830,8 @@ function initUploadPage() {
       base += it.file.size;
     }
     job.processing();
-    const { data } = await withRetry(() => api('POST', `/api/bundles/${bundle.id}/complete`, { bundle_token: bundle.token }), signal);
+    const { data: done } = await withRetry(() => api('POST', `/api/bundles/${bundle.id}/complete`, { bundle_token: bundle.token }), signal);
+    const data = linkWithPw(done, job.opts, 'b');
     const copied = await copyText(data.url);
     job.succeed(data, `Folder uploaded (${data.file_count} files)` + (copied ? ' — link copied' : ''));
     if (skipped.length) toast(`${skipped.length} file(s) skipped — ${skipped[0]}`, 'warn', 10000);
@@ -1066,7 +1099,7 @@ function initFileList() {
     if (!b) return;
     const f = allFiles.find(x => x.id === b.dataset.id);
     switch (b.dataset.act) {
-      case 'copy': copyWithToast(location.origin + b.dataset.url); break;
+      case 'copy': copyWithToast(withPw(location.origin + b.dataset.url, linkPwMap()[b.dataset.url]?.pw)); break;
       case 'open': open(`/f/${b.dataset.id}`, '_blank', 'noopener'); break;
       case 'preview': if (f) withUnlock(f, token => showPreview(f, token)); break;
       case 'download': if (f) withUnlock(f, token => { location.href = `/f/${f.id}?dl=1${token ? '&token=' + encodeURIComponent(token) : ''}`; }); break;
@@ -1311,6 +1344,14 @@ function initSharePage() {
     } catch { err.textContent = 'Network error — try again.'; }
   });
 
+  // Password in the link (#pw=…): unlock straight away, as if it was typed.
+  const linkPw = hashPassword();
+  if (linkPw && form) {
+    $('#dl-password').value = linkPw;
+    if (form.requestSubmit) form.requestSubmit();
+    else form.dispatchEvent(new Event('submit', { cancelable: true }));
+  }
+
   // Big files: stream straight to disk where the browser allows it (Chromium's
   // file picker) and resume from the last byte after a dropped connection.
   // Elsewhere the browser's own download manager resumes via Range.
@@ -1377,8 +1418,12 @@ function initSharePage() {
 
 // ── Folder + clipboard pages ──────────────────────────────────────────────────
 if (!share || !share.dataset.id) {
+  const gate = $('form.gate');
+  const gatePw = gate ? hashPassword() : null;
+  if (gate && gatePw) { $('#bundle-password', gate).value = gatePw; gate.submit(); }
   $('#share-link')?.addEventListener('click', () => {
-    const url = location.origin + location.pathname;
+    // The uploader's own browser remembers a "password in the link" choice.
+    const url = withPw(location.origin + location.pathname, linkPwMap()[location.pathname]?.pw);
     if (canShare()) navigator.share({ url }).catch(() => {});
     else copyWithToast(url);
   });
@@ -1392,6 +1437,234 @@ $('[data-copy-image]')?.addEventListener('click', async e => {
   } catch { toast('Your browser cannot copy images — use Download instead', 'warn'); }
 });
 
+// ── Folder page: file manager ─────────────────────────────────────────────────
+// Server renders a plain list (works without JS); this replaces it with folders
+// you can enter, search, sort, list/grid views, in-page previews with ←/→,
+// multi-select zip download, and delete for the owner.
+function initFolderPage() {
+  const fm = $('#fm');
+  const id = fm.dataset.id, folderToken = fm.dataset.token || '';
+  let items = (safeJson($('#fm-data')?.textContent || '[]') || []).map(it => ({
+    ...it, parts: it.path.split('/').filter(Boolean),
+  }));
+  const body = $('#fm-body'), crumbs = $('#fm-crumbs'), search = $('#fm-search'), sortSel = $('#fm-sort');
+  const selBar = $('#fm-select'), selText = $('#fm-select-text'), zipSel = $('#fm-zip-selected');
+  let cwd = [];
+  let view = store.get('yeet_fm_view', 'list') === 'grid' ? 'grid' : 'list';
+  const selected = new Set();
+  let owner = false;
+
+  // Every path usually starts with the folder's own name: skip that level.
+  const commonRoot = () => {
+    const first = items[0]?.parts[0];
+    return first && items.every(it => it.parts.length > 1 && it.parts[0] === first) ? [first] : [];
+  };
+  let root = commonRoot();
+  cwd = [...root];
+
+  const q = s => s ? `?token=${encodeURIComponent(s)}` : '';
+  const ext = name => (name.includes('.') ? name.split('.').pop() : '').toUpperCase();
+  const typeLabel = it => ({ image: 'Image', video: 'Video', audio: 'Audio', pdf: 'PDF', text: 'Text' }[it.kind] || ext(it.parts.at(-1)) || 'File');
+  const under = (it, dir) => dir.every((p, i) => it.parts[i] === p);
+
+  function listing() {
+    const term = (search.value || '').trim().toLowerCase();
+    if (term) {
+      return { folders: [], files: items.filter(it => it.path.toLowerCase().includes(term)), searching: true };
+    }
+    const folders = new Map(), files = [];
+    for (const it of items) {
+      if (!under(it, cwd)) continue;
+      if (it.parts.length === cwd.length + 1) files.push(it);
+      else {
+        const name = it.parts[cwd.length];
+        const f = folders.get(name) || { name, count: 0, size: 0 };
+        f.count++; f.size += it.size; folders.set(name, f);
+      }
+    }
+    return { folders: [...folders.values()], files, searching: false };
+  }
+
+  function sorted(arr, key) {
+    const by = sortSel.value;
+    return arr.sort((a, b) => by === 'size' ? b.size - a.size
+      : by === 'type' && key === 'file' ? typeLabel(a).localeCompare(typeLabel(b)) || a.path.localeCompare(b.path)
+      : (key === 'file' ? a.parts.at(-1) : a.name).localeCompare(key === 'file' ? b.parts.at(-1) : b.name, undefined, { numeric: true }));
+  }
+
+  function renderCrumbs() {
+    const segs = [{ label: fm.dataset.name, path: root }];
+    for (let i = root.length; i < cwd.length; i++) segs.push({ label: cwd[i], path: cwd.slice(0, i + 1) });
+    crumbs.innerHTML = segs.map((s, i) => i === segs.length - 1
+      ? `<span class="crumb current" aria-current="page">${i === 0 ? icon('folder') : ''}${esc(s.label)}</span>`
+      : `<button class="crumb" type="button" data-path="${esc(JSON.stringify(s.path))}">${i === 0 ? icon('folder') : ''}${esc(s.label)}</button>${icon('chevron-right', 'crumb-sep')}`).join('');
+  }
+
+  const thumb = it => it.kind === 'image'
+    ? `<img src="/raw/${it.id}${q(it.token)}" alt="" loading="lazy" decoding="async">`
+    : icon(kindIcon(it.parts.at(-1), it.mime), view === 'grid' ? 'icon-xl' : 'icon-lg');
+  const check = (key, on, label) => `<label class="fm-check" title="Select"><input type="checkbox" data-sel="${esc(key)}" ${on ? 'checked' : ''} aria-label="Select ${esc(label)}"><span></span></label>`;
+  const folderFiles = name => items.filter(it => under(it, [...cwd, name]));
+
+  function render() {
+    renderCrumbs();
+    const { folders, files, searching } = listing();
+    sorted(folders, 'folder'); sorted(files, 'file');
+    $$('#fm-view [data-view]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
+    if (!folders.length && !files.length) {
+      body.innerHTML = `<div class="empty">${icon(searching ? 'search' : 'folder', 'icon-xl')}<strong>${searching ? 'Nothing matches' : 'This folder is empty'}</strong></div>`;
+      syncSelection(); return;
+    }
+    const folderHtml = f => {
+      const kids = folderFiles(f.name), on = kids.length && kids.every(k => selected.has(k.id));
+      return view === 'grid'
+        ? `<div class="fm-card is-folder" data-open="${esc(f.name)}">${check('dir:' + f.name, on, f.name)}
+            <div class="fm-card-thumb t-folder">${icon('folder', 'icon-xl')}</div>
+            <div class="fm-card-name" title="${esc(f.name)}">${esc(f.name)}</div>
+            <div class="fm-card-meta">${f.count} item${f.count === 1 ? '' : 's'} · ${fmtSize(f.size)}</div></div>`
+        : `<div class="fm-row is-folder" data-open="${esc(f.name)}">${check('dir:' + f.name, on, f.name)}
+            <span class="fm-icon t-folder">${icon('folder', 'icon-lg')}</span>
+            <span class="fm-name"><b>${esc(f.name)}</b><small>${f.count} item${f.count === 1 ? '' : 's'}</small></span>
+            <span class="fm-size mono">${fmtSize(f.size)}</span><span class="fm-type">Folder</span>
+            <span class="fm-actions">${icon('chevron-right', 'fm-go')}</span></div>`;
+    };
+    const fileHtml = it => {
+      const name = it.parts.at(-1), dir = it.parts.slice(0, -1).join('/');
+      const k = kindOf(name, it.mime);
+      const actions = `${it.kind ? `<button class="icon-btn" type="button" data-preview="${it.id}" aria-label="Preview ${esc(name)}" title="Preview">${icon('eye')}</button>` : ''}
+        <a class="icon-btn" href="/f/${it.id}?dl=1${it.token ? '&token=' + encodeURIComponent(it.token) : ''}" download aria-label="Download ${esc(name)}" title="Download">${icon('download')}</a>
+        ${owner ? `<button class="icon-btn danger" type="button" data-del="${it.id}" aria-label="Delete ${esc(name)}" title="Delete">${icon('trash')}</button>` : ''}`;
+      return view === 'grid'
+        ? `<div class="fm-card${selected.has(it.id) ? ' selected' : ''}" data-file="${it.id}">${check(it.id, selected.has(it.id), name)}
+            <button class="fm-card-thumb t-${k}" type="button" data-preview="${it.id}" aria-label="Open ${esc(name)}">${thumb(it)}</button>
+            <div class="fm-card-name" title="${esc(it.path)}">${esc(name)}</div>
+            <div class="fm-card-meta">${fmtSize(it.size)} · ${esc(typeLabel(it))}</div>
+            <div class="fm-card-actions">${actions}</div></div>`
+        : `<div class="fm-row${selected.has(it.id) ? ' selected' : ''}" data-file="${it.id}">${check(it.id, selected.has(it.id), name)}
+            <span class="fm-icon t-${k}">${thumb(it)}</span>
+            <span class="fm-name"><button type="button" class="fm-link" data-preview="${it.id}" title="${esc(it.path)}">${esc(name)}</button>${searching && dir ? `<small>${esc(dir)}</small>` : ''}</span>
+            <span class="fm-size mono">${fmtSize(it.size)}</span><span class="fm-type">${esc(typeLabel(it))}</span>
+            <span class="fm-actions">${actions}</span></div>`;
+    };
+    const head = view === 'list'
+      ? `<div class="fm-row fm-headrow">${check('all', files.length && files.every(f => selected.has(f.id)), 'all')}<span></span><span>Name</span><span class="fm-size">Size</span><span class="fm-type">Type</span><span></span></div>` : '';
+    body.innerHTML = `<div class="fm-${view}">${head}${folders.map(folderHtml).join('')}${files.map(fileHtml).join('')}</div>`;
+    // Broken thumbnails fall back to the type icon.
+    $$('img', body).forEach(img => img.addEventListener('error', () => { img.outerHTML = icon('image', view === 'grid' ? 'icon-xl' : 'icon-lg'); }, { once: true }));
+    syncSelection();
+  }
+
+  function syncSelection() {
+    const sel = items.filter(it => selected.has(it.id));
+    selBar.classList.toggle('hidden', !sel.length);
+    if (!sel.length) return;
+    selText.textContent = `${sel.length} selected · ${fmtSize(sel.reduce((a, b) => a + b.size, 0))}`;
+    const ids = sel.map(s => s.id).join(',');
+    zipSel.href = `/b/${id}/zip?ids=${ids}${folderToken ? '&token=' + encodeURIComponent(folderToken) : ''}`;
+    $('#fm-delete-selected').classList.toggle('hidden', !owner);
+  }
+
+  // Preview with ← / → through the previewable files of the current view.
+  function preview(fid) {
+    const { files } = listing(); sorted(files, 'file');
+    const list = files.filter(f => f.kind);
+    let i = list.findIndex(f => f.id === fid);
+    const it = items.find(f => f.id === fid);
+    if (!it) return;
+    if (!it.kind) { open(`/f/${it.id}${q(it.token)}`, '_blank', 'noopener'); return; }
+    if (i < 0) i = 0;
+    const show = n => {
+      $$('.modal[data-temp]').forEach(closeModal);
+      const f = list[n];
+      showPreview({ id: f.id, orig_name: f.parts.at(-1), mime_type: f.mime }, f.token);
+      const m = $$('.modal[data-temp]').at(-1);
+      if (!m || list.length < 2) return;
+      const stage = $('.preview-stage', m);
+      stage?.insertAdjacentHTML('beforeend',
+        `<button class="fm-nav prev" type="button" aria-label="Previous">${icon('chevron-left')}</button>
+         <button class="fm-nav next" type="button" aria-label="Next">${icon('chevron-right')}</button>
+         <span class="fm-pos">${n + 1} / ${list.length}</span>`);
+      const go = d => show((n + d + list.length) % list.length);
+      $('.fm-nav.prev', m)?.addEventListener('click', () => go(-1));
+      $('.fm-nav.next', m)?.addEventListener('click', () => go(1));
+      const onKey = e => {
+        if (!m.isConnected) { removeEventListener('keydown', onKey); return; }
+        if (e.key === 'ArrowLeft') go(-1); else if (e.key === 'ArrowRight') go(1);
+      };
+      addEventListener('keydown', onKey);
+    };
+    show(i);
+  }
+
+  async function removeFiles(ids) {
+    let done = 0;
+    for (const fid of ids) {
+      try {
+        const { data } = await api('DELETE', `/api/bundles/${id}/files/${fid}`);
+        items = items.filter(it => it.id !== fid); selected.delete(fid); done++;
+        if (!data.file_count) { toast('Folder is empty — deleted', 'success'); setTimeout(() => { location.href = '/'; }, 800); return; }
+        $('#fm-count').textContent = `${data.file_count} file${data.file_count === 1 ? '' : 's'}`;
+        $('#fm-size').textContent = fmtSize(data.total_size);
+      } catch (e) { toast(e.message || 'Could not delete', 'error'); break; }
+    }
+    if (done) toast(done === 1 ? 'File deleted' : `${done} files deleted`, 'success');
+    // Leave a folder that no longer exists.
+    while (cwd.length > root.length && !items.some(it => under(it, cwd))) cwd.pop();
+    render();
+  }
+
+  body.addEventListener('click', e => {
+    const t = e.target;
+    if (t.closest('.fm-check')) return;
+    const pv = t.closest('[data-preview]'); if (pv) { preview(pv.dataset.preview); return; }
+    const del = t.closest('[data-del]');
+    if (del) { if (confirm('Delete this file for everyone? Its link stops working.')) removeFiles([del.dataset.del]); return; }
+    if (t.closest('a, button')) return;
+    const dir = t.closest('[data-open]'); if (dir) { cwd = [...cwd, dir.dataset.open]; search.value = ''; render(); return; }
+    const row = t.closest('[data-file]');
+    if (row) { const it = items.find(f => f.id === row.dataset.file); if (it) preview(it.id); }
+  });
+  body.addEventListener('change', e => {
+    const box = e.target.closest('[data-sel]'); if (!box) return;
+    const key = box.dataset.sel;
+    const { files } = listing();
+    const targets = key === 'all' ? files.map(f => f.id)
+      : key.startsWith('dir:') ? folderFiles(key.slice(4)).map(f => f.id) : [key];
+    targets.forEach(fid => box.checked ? selected.add(fid) : selected.delete(fid));
+    render();
+  });
+  crumbs.addEventListener('click', e => {
+    const c = e.target.closest('[data-path]'); if (!c) return;
+    cwd = JSON.parse(c.dataset.path); search.value = ''; render();
+  });
+  search.addEventListener('input', render);
+  sortSel.addEventListener('change', render);
+  $$('#fm-view [data-view]').forEach(b => b.addEventListener('click', () => { view = b.dataset.view; store.set('yeet_fm_view', view); render(); }));
+  $('#fm-clear').addEventListener('click', () => { selected.clear(); render(); });
+  zipSel.addEventListener('click', e => {
+    if (selected.size > 200) { e.preventDefault(); toast('Select up to 200 files at a time — or use Download all', 'warn'); }
+  });
+  $('#fm-delete-selected').addEventListener('click', () => {
+    if (confirm(`Delete ${selected.size} file${selected.size === 1 ? '' : 's'} for everyone?`)) removeFiles([...selected]);
+  });
+  $('#fm-delete-folder').addEventListener('click', async () => {
+    if (!confirm('Delete this whole folder for everyone? The link stops working immediately.')) return;
+    try { await api('DELETE', `/api/bundles/${id}`); toast('Folder deleted', 'success'); setTimeout(() => { location.href = '/'; }, 700); }
+    catch (e) { toast(e.message || 'Could not delete', 'error'); }
+  });
+
+  // Owner tools: the server says whether this browser uploaded the folder.
+  api('GET', '/api/bundles/all').then(({ data }) => {
+    owner = !!(data.bundles || []).find(b => b.id === id && b.is_yours);
+    if (!owner) return;
+    $('#fm-owner').classList.remove('hidden');
+    $('#fm-delete-folder').classList.remove('hidden');
+    render();
+  }).catch(() => {});
+
+  render();
+}
+
 // ── PWA ───────────────────────────────────────────────────────────────────────
 // Installable app; the worker only caches the page shell (see /sw.js).
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
@@ -1401,4 +1674,5 @@ if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.
 // ── Boot ──────────────────────────────────────────────────────────────────────
 // Last, so every top-level let/const above is initialised first.
 if (dropZone) initUploadPage();
+if ($('#fm')) initFolderPage();
 if (share && share.dataset.id && $('#dl-btn')) initSharePage();
