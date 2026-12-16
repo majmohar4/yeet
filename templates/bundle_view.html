@@ -4,7 +4,8 @@
 {% block content %}
 <div class="page">
   {% if needs_password %}
-  <div class="share" style="grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr)">
+  <div class="unlocking-view" role="status"><span class="spin" aria-hidden="true"></span>Opening {{ bundle.name }}…</div>
+  <div class="share locked-view" style="grid-template-columns:minmax(0,1.4fr) minmax(300px,1fr)">
     <div>
       <form method="POST" action="/b/{{ bundle.id }}" class="gate">
         <span class="gate-icon"><svg class="icon icon-lg"><use href="#i-lock"/></svg></span>
@@ -17,6 +18,16 @@
         </div>
         <button class="btn btn-primary btn-lg btn-block" type="submit"><svg class="icon"><use href="#i-lock"/></svg>Unlock folder</button>
       </form>
+      <script>
+        (function () {  // password in the link: submit at once, before the page finishes loading
+          var pw = new URLSearchParams(location.hash.slice(1)).get('pw');
+          if (pw === null) return;
+          history.replaceState(null, '', location.pathname + location.search);
+          var f = document.currentScript.previousElementSibling;
+          f.password.value = pw;
+          f.submit();
+        })();
+      </script>
     </div>
     <section class="share-card">
       <span class="share-icon"><svg class="icon icon-lg"><use href="#i-lock"/></svg></span>

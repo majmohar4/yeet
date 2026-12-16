@@ -1327,6 +1327,7 @@ function initSharePage() {
     try {
       const r = await fetch('/api/verify-password', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_id: id, password: pw }) });
       const d = await r.json();
+      document.documentElement.classList.remove('pw-auto');
       if (!d.success) { err.textContent = d.error || 'Incorrect password.'; return; }
       token = d.token;
       form.remove();
@@ -1341,7 +1342,10 @@ function initSharePage() {
           : `<pre data-src="/raw/${id}">Loading…</pre>`;
         loadText($('pre[data-src]', stage));
       }
-    } catch { err.textContent = 'Network error — try again.'; }
+    } catch {
+      document.documentElement.classList.remove('pw-auto');
+      err.textContent = 'Network error — try again.';
+    }
   });
 
   // Password in the link (#pw=…): unlock straight away, as if it was typed.
@@ -1418,9 +1422,6 @@ function initSharePage() {
 
 // ── Folder + clipboard pages ──────────────────────────────────────────────────
 if (!share || !share.dataset.id) {
-  const gate = $('form.gate');
-  const gatePw = gate ? hashPassword() : null;
-  if (gate && gatePw) { $('#bundle-password', gate).value = gatePw; gate.submit(); }
   $('#share-link')?.addEventListener('click', () => {
     // The uploader's own browser remembers a "password in the link" choice.
     const url = withPw(location.origin + location.pathname, linkPwMap()[location.pathname]?.pw);

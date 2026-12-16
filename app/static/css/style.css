@@ -908,3 +908,21 @@ button.crumb:hover { background: var(--bg-hover); color: var(--text); }
   .fm-head-actions .btn { flex: 1; }
   .fm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 10px; }
 }
+
+/* Password in the link: show "unlocking" instead of the password form. */
+.unlocking-view { display: none; }
+.pw-auto .unlocking-view { display: flex; }
+.pw-auto .locked-view { display: none !important; }
+div.unlocking-view[role=status]:not(.small) {
+  min-height: 50vh; align-items: center; justify-content: center; gap: 12px;
+  font-weight: 550; color: var(--text-2);
+}
+.unlocking-view.small { align-items: center; gap: 10px; color: var(--text-2); font-weight: 550; padding: 12px 0; }
+.preview-note.unlocking-view { flex-direction: column; align-items: center; justify-content: center; }
+.spin {
+  width: 18px; height: 18px; border-radius: 50%; flex: none;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent);
+  animation: spin .7s linear infinite;
+}
+.preview-note .spin { width: 28px; height: 28px; }
+@keyframes spin { to { transform: rotate(360deg); } }

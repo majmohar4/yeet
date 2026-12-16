@@ -20,7 +20,8 @@
     {% if kind %}
     <div class="share-stage" id="stage">
       {% if needs_password %}
-        <div class="preview-note"><svg class="icon icon-xl"><use href="#i-lock"/></svg><span>Unlock to preview</span></div>
+        <div class="preview-note locked-view"><svg class="icon icon-xl"><use href="#i-lock"/></svg><span>Unlock to preview</span></div>
+        <div class="preview-note unlocking-view"><span class="spin" aria-hidden="true"></span><span>Unlocking…</span></div>
       {% elif kind == 'image' %}
         <img src="/raw/{{ file.id }}{{ tq }}" alt="{{ file.orig_name }}">
       {% elif kind == 'video' %}
@@ -58,7 +59,8 @@
       {% endif %}
 
       {% if needs_password %}
-      <form method="POST" action="/f/{{ file.id }}" class="field" id="unlock-form">
+      <div class="unlocking-view small" role="status"><span class="spin" aria-hidden="true"></span>Unlocking…</div>
+      <form method="POST" action="/f/{{ file.id }}" class="field locked-view" id="unlock-form">
         <label class="field-label" for="dl-password">Password</label>
         <input class="input" type="password" id="dl-password" name="password" autocomplete="off" autofocus required>
         <span class="field-error" id="unlock-error">{{ error or '' }}</span>
