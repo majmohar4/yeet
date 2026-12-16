@@ -3,17 +3,37 @@
 
 {% block content %}
 <section class="intro">
-  <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span>Private, temporary, no account</p>
+  <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span>Private by default, temporary, no account</p>
   <h1>Send a file,<br class="br-sm"> get a <span class="ink">link</span>.</h1>
   <p>Up to <span id="intro-limit">{{ max_file_bytes|filesize }}</span> per file, checked for viruses, gone after the time you choose.</p>
 </section>
 
-<section class="composer" aria-label="Upload">
+<section class="composer" id="composer" data-visibility="private" aria-label="Upload">
+  <fieldset class="visibility" id="visibility">
+    <legend class="visibility-legend"><span class="step">1</span>Who can see it?</legend>
+    <label class="vis-card">
+      <input type="radio" name="visibility" value="private" id="dz-private" checked>
+      <span class="vis-icon"><svg class="icon"><use href="#i-lock"/></svg></span>
+      <span class="vis-text"><b>Private link</b><small>Only people you send the link to. Not listed anywhere.</small></span>
+      <svg class="icon vis-check" aria-hidden="true"><use href="#i-check"/></svg>
+    </label>
+    <label class="vis-card vis-public">
+      <input type="radio" name="visibility" value="public" id="dz-public">
+      <span class="vis-icon"><svg class="icon"><use href="#i-globe"/></svg></span>
+      <span class="vis-text"><b>Public</b><small>Listed in the Public tab below, for every visitor.</small></span>
+      <svg class="icon vis-check" aria-hidden="true"><use href="#i-check"/></svg>
+    </label>
+  </fieldset>
+
   <div class="dropzone{% if storage_blocked %} disabled{% endif %}" id="drop-zone" tabindex="0" role="button"
        aria-label="Choose files to upload, or drop them here">
     <div class="dz-head">
       <span class="dz-icon"><svg class="icon"><use href="#i-upload"/></svg><i class="dz-ring" aria-hidden="true"></i></span>
       <div>
+        <div class="dz-step"><span class="step">2</span>
+          <span class="dz-mode when-private"><svg class="icon"><use href="#i-lock"/></svg>Private link</span>
+          <span class="dz-mode when-public"><svg class="icon"><use href="#i-globe"/></svg>Posting to Public</span>
+        </div>
         <div class="dz-title"><span class="only-pointer">Drop files or a folder here, or <span class="accent">browse</span></span><span class="only-touch">Tap to choose files</span></div>
         <div class="dz-sub"><span class="only-pointer">You can also paste with <kbd>Ctrl</kbd>+<kbd>V</kbd>. </span>Large files are sent in pieces and resume after a dropped connection.</div>
       </div>
@@ -52,11 +72,6 @@
       <span class="switch-track"></span>
       <span class="switch-text">Single download<small>Deleted right after the first download. Not for folders.</small></span>
     </label>
-    <label class="switch">
-      <input type="checkbox" id="dz-public">
-      <span class="switch-track"></span>
-      <span class="switch-text">Post to Public<small>Anyone can find it in the Public tab. Off: only people with the link.</small></span>
-    </label>
     <div class="limits">
       <div class="limit"><b id="limit-file">{{ max_file_bytes|filesize }}</b><span>per file</span></div>
       <div class="limit"><b><span class="live-dot" aria-hidden="true"></span>ClamAV</b><span>virus scanning on</span></div>
@@ -93,11 +108,11 @@
 <section class="section" aria-labelledby="files-title">
   <div class="section-head">
     <h2 id="files-title">Files <span class="count" id="file-count">0</span></h2>
+    <div class="segmented scope-tabs" id="scope" role="group" aria-label="Show">
+      <button type="button" data-scope="mine" aria-pressed="true"><svg class="icon"><use href="#i-lock"/></svg>My files</button>
+      <button type="button" data-scope="public" aria-pressed="false"><svg class="icon"><use href="#i-globe"/></svg>Public</button>
+    </div>
     <div class="section-tools">
-      <div class="segmented small" id="scope" role="group" aria-label="Show">
-        <button type="button" data-scope="mine" aria-pressed="true">Mine</button>
-        <button type="button" data-scope="public" aria-pressed="false">Public</button>
-      </div>
       <label class="search"><span class="sr-only">Search files</span>
         <svg class="icon"><use href="#i-search"/></svg>
         <input class="input" id="search-input" type="search" placeholder="Search" autocomplete="off">
@@ -110,6 +125,7 @@
       </select>
     </div>
   </div>
+  <p class="scope-hint" id="scope-hint" aria-live="polite"></p>
   <div id="file-list">
     <div class="rows" aria-hidden="true">
       <div class="skeleton"><i></i><div><i></i><i></i></div></div>

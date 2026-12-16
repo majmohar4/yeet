@@ -38,6 +38,7 @@ html { -webkit-text-size-adjust: 100%; }
   --warn: #d9a441;
   --warn-soft: rgba(217, 164, 65, .12);
   --ok: #4fb38a;
+  --pub: #6d9cf2;
   --shadow: 0 1px 0 rgba(255,255,255,.04) inset, 0 24px 48px -24px rgba(0,0,0,.6);
   --overlay: rgba(6, 7, 8, .72);
 }
@@ -58,6 +59,7 @@ html { -webkit-text-size-adjust: 100%; }
   --warn: #a8731a;
   --warn-soft: rgba(168, 115, 26, .1);
   --ok: #2f8f68;
+  --pub: #2f63c9;
   --shadow: 0 1px 2px rgba(24,24,27,.04), 0 18px 40px -22px rgba(24,24,27,.18);
   --overlay: rgba(24, 24, 27, .38);
 }
@@ -612,7 +614,8 @@ body::after {
 .intro > :nth-child(2) { animation-delay: .06s; }
 .intro > :nth-child(3) { animation-delay: .12s; }
 .composer > :nth-child(1) { animation-delay: .16s; }
-.composer > :nth-child(2) { animation-delay: .24s; }
+.composer > :nth-child(2) { animation-delay: .22s; }
+.composer > :nth-child(3) { animation-delay: .28s; }
 
 /* Drop zone: cursor spotlight + breathing icon */
 .dropzone::after {
@@ -678,4 +681,83 @@ body::after {
 @media (max-width: 640px) {
   .br-sm { display: inline; }
   body::before { opacity: .4; }
+}
+
+/* ── Visibility: private link vs Public ─────────────────────────────────── */
+.step {
+  display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  font: 650 11.5px/1 var(--mono); background: var(--text); color: var(--bg); flex: none;
+}
+.visibility {
+  grid-column: 1 / -1; margin: 0; padding: 0; border: 0; min-width: 0;
+  display: grid; grid-template-columns: auto 1fr 1fr; gap: 10px; align-items: stretch;
+}
+.visibility-legend {
+  float: left; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 0;
+  font-size: 15px; font-weight: 620; letter-spacing: -.01em; align-self: center;
+}
+.vis-card {
+  position: relative; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px;
+  padding: 12px 14px; border-radius: var(--r); cursor: pointer;
+  background: var(--bg-raised); border: 1.5px solid var(--line);
+  transition: border-color .2s, background .2s, box-shadow .2s;
+}
+.vis-card:hover { border-color: var(--line-strong); }
+.vis-card input { position: absolute; opacity: 0; pointer-events: none; }
+.vis-icon {
+  width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center;
+  background: var(--bg-sunken); color: var(--text-2); transition: background .2s, color .2s;
+}
+.vis-icon .icon { width: 18px; height: 18px; }
+.vis-text { display: grid; gap: 1px; min-width: 0; }
+.vis-text b { font-size: 14.5px; font-weight: 620; }
+.vis-text small { font-size: 12.5px; color: var(--text-3); line-height: 1.35; }
+.vis-check { width: 18px; height: 18px; color: var(--c); opacity: 0; transform: scale(.6); transition: opacity .2s, transform .3s var(--ease); }
+.vis-card { --c: var(--accent); }
+.vis-card.vis-public { --c: var(--pub); }
+.vis-card:has(input:checked) {
+  border-color: var(--c); background: color-mix(in srgb, var(--c) 7%, var(--bg-raised));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c) 14%, transparent);
+}
+.vis-card:has(input:checked) .vis-icon { background: var(--c); color: #fff; }
+.vis-card:has(input:checked) .vis-check { opacity: 1; transform: none; }
+.vis-card:has(input:focus-visible) { outline: 2px solid var(--c); outline-offset: 2px; }
+
+/* In Public mode the drop zone takes the public colour, so the choice is
+   visible right where the files go. */
+.composer[data-visibility="public"] .dropzone {
+  --accent: var(--pub);
+  --accent-soft: color-mix(in srgb, var(--pub) 14%, transparent);
+  --accent-line: color-mix(in srgb, var(--pub) 42%, transparent);
+  border-color: color-mix(in srgb, var(--pub) 45%, var(--line));
+}
+.composer[data-visibility="public"] .dropzone::before { border-color: color-mix(in srgb, var(--pub) 50%, transparent); }
+.dz-step { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.dz-mode {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 7px;
+  font-size: 12.5px; font-weight: 600; background: var(--accent-soft); color: var(--accent);
+}
+.dz-mode .icon { width: 13px; height: 13px; stroke-width: 2.2; }
+.composer[data-visibility="private"] .when-public,
+.composer[data-visibility="public"] .when-private { display: none; }
+
+/* File list tabs */
+.scope-tabs { grid-auto-columns: auto; }
+.scope-tabs button { display: inline-flex; align-items: center; gap: 7px; padding: 0 14px; }
+.scope-tabs button .icon { width: 15px; height: 15px; }
+.scope-tabs button[data-scope="public"][aria-pressed="true"] { color: var(--pub); }
+.scope-hint { margin: -4px 0 14px; font-size: 13px; color: var(--text-3); display: flex; align-items: flex-start; gap: 8px; }
+.scope-hint > .icon { width: 15px; height: 15px; flex: none; margin-top: 2px; }
+.scope-hint .link-btn { padding: 0; color: var(--pub); font-size: inherit; display: inline; }
+.tag.pub { background: color-mix(in srgb, var(--pub) 13%, transparent); color: var(--pub); }
+
+@media (max-width: 900px) {
+  .visibility { grid-template-columns: 1fr 1fr; }
+  .visibility-legend { grid-column: 1 / -1; padding: 0 0 2px; }
+}
+@media (max-width: 640px) {
+  .visibility { grid-template-columns: minmax(0, 1fr); }
+  .vis-card { padding: 11px 12px; }
+  .scope-tabs { width: 100%; grid-auto-columns: 1fr; }
+  .scope-tabs button { justify-content: center; }
 }

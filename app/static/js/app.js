@@ -400,6 +400,11 @@ function initUploadPage() {
   const pwInput = $('#dz-password');
   const burnInput = $('#dz-burn');
   const publicInput = $('#dz-public');
+  // Private is the default on every page load; Public is a deliberate choice.
+  const composer = $('#composer');
+  const syncVisibility = () => { if (composer) composer.dataset.visibility = publicInput?.checked ? 'public' : 'private'; };
+  $$('#visibility input').forEach(r => r.addEventListener('change', syncVisibility));
+  syncVisibility();
   const queueWrap = $('#queue-wrap');
   const queueEl = $('#queue');
 
@@ -590,7 +595,7 @@ function initUploadPage() {
     el.className = 'job';
     el.innerHTML = `<span class="job-icon">${icon(spec.kind === 'folder' ? 'folder' : kindIcon(spec.name))}</span>
       <div class="job-main">
-        <div class="job-top"><span class="job-name">${esc(spec.name)}</span><span class="job-stat">${fmtSize(spec.size)}</span></div>
+        <div class="job-top"><span class="job-name">${esc(spec.name)}</span>${spec.opts ? visTag(!!spec.opts.public) : ''}<span class="job-stat">${fmtSize(spec.size)}</span></div>
         <div class="bar"><i></i></div>
         <div class="job-msg">Waiting…</div>
       </div>
@@ -870,6 +875,18 @@ let allBundles = [];
 let scope = store.get('yeet_scope', 'mine') === 'public' ? 'public' : 'mine';
 let loadFiles = () => {};
 
+const visTag = isPublic => isPublic
+  ? `<span class="tag pub">${icon('globe')}public</span>`
+  : `<span class="tag">${icon('link')}link only</span>`;
+
+// Switch the upload area to Public and bring it into view.
+function postToPublic() {
+  const r = $('#dz-public');
+  if (r) { r.checked = true; r.dispatchEvent(new Event('change')); }
+  $('#composer')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setTimeout(() => $('#drop-zone')?.focus({ preventScroll: true }), 400);
+}
+
 function kindOf(name, mime = '') {
   const n = (name || '').toLowerCase();
   if (mime.startsWith('image/') || /\.(jpe?g|png|gif|webp|avif|heic|heif|bmp|tiff?)$/.test(n)) return 'image';
@@ -889,7 +906,16 @@ function initFileList() {
   const sort = $('#sort-select');
   const scopeBtns = $$('#scope [data-scope]');
   const syncScope = () => scopeBtns.forEach(b => b.setAttribute('aria-pressed', String(b.dataset.scope === scope)));
-  scopeBtns.forEach(b => b.addEventListener('click', () => { scope = b.dataset.scope; store.set('yeet_scope', scope); syncScope(); render(); }));
+  const hint = $('#scope-hint');
+  const syncHint = () => {
+    if (!hint) return;
+    hint.innerHTML = scope === 'public'
+      ? `${icon('globe')}<span>Files anyone chose to post publicly. Password-protected ones still need the password. <button class="link-btn" type="button" data-post-public>Post to Public</button></span>`
+      : `${icon('lock')}<span>Uploads from this browser. “Link only” files are listed nowhere else — only people with the link can open them.</span>`;
+  };
+  hint?.addEventListener('click', e => { if (e.target.closest('[data-post-public]')) postToPublic(); });
+  scopeBtns.forEach(b => b.addEventListener('click', () => { scope = b.dataset.scope; store.set('yeet_scope', scope); syncScope(); syncHint(); render(); }));
+  syncHint();
   syncScope();
   search?.addEventListener('input', render);
   sort?.addEventListener('change', render);
@@ -926,8 +952,10 @@ function initFileList() {
       const mine = scope === 'mine';
       list.innerHTML = `<div class="empty">${icon(q ? 'search' : mine ? 'upload' : 'globe', 'icon-xl')}
         <strong>${q ? `Nothing matches "${esc(q)}"` : mine ? 'You haven’t shared anything yet' : 'Nothing public right now'}</strong>
-        <p>${q ? 'Try a different name.' : mine ? 'Files you upload from this browser show up here until they expire.' : 'Turn on “Post to Public” before uploading to share something here.'}</p>
-        ${publicExist && !q ? '<button class="btn" type="button" data-scope-public>Browse public files</button>' : ''}</div>`;
+        <p>${q ? 'Try a different name.' : mine ? 'Files you upload from this browser show up here until they expire.' : 'Choose “Public” above the drop zone, then upload — it appears here for everyone.'}</p>
+        ${publicExist && !q ? '<button class="btn" type="button" data-scope-public>Browse public files</button>' : ''}
+        ${!mine && !q ? `<button class="btn" type="button" data-post-public>${icon('globe')}Post to Public</button>` : ''}</div>`;
+      $('[data-post-public]', list)?.addEventListener('click', postToPublic);
       $('[data-scope-public]', list)?.addEventListener('click', () => { scope = 'public'; store.set('yeet_scope', scope); syncScope(); render(); });
       return;
     }
@@ -937,7 +965,7 @@ function initFileList() {
   function row(it, i) {
     const exp = fmtExpiry(it.expires_at);
     const yours = (it.is_yours ? `<span class="tag you">you</span>` : '')
-      + (it.public && scope === 'mine' ? `<span class="tag">${icon('globe')}public</span>` : '');
+      + (it.is_yours && scope === 'mine' ? visTag(!!it.public) : '');
     if (it.kind === 'folder') {
       return `<div class="row" style="--i:${Math.min(i, 12)}" data-bundle="${esc(it.id)}">
         <a class="thumb t-folder" href="/b/${esc(it.id)}" target="_blank" rel="noopener" aria-label="Open folder">${icon('folder', 'icon-lg')}</a>
@@ -1120,7 +1148,7 @@ function initClipboard() {
         <a class="clip-preview" href="/c/${esc(it.id)}" target="_blank" rel="noopener">${img
           ? `<img src="/api/clipboard/image/${esc(it.id)}" alt="" loading="lazy">`
           : `<pre>${esc((it.preview || '').slice(0, 300))}</pre>`}</a>
-        <div class="clip-foot">${it.is_yours ? '<span class="tag you">you</span>' : ''}${it.is_yours && it.public ? `<span class="tag">${icon('globe')}public</span>` : ''}<span>${timeAgo(it.created_at)}</span><span class="spacer"></span>
+        <div class="clip-foot">${it.is_yours ? '<span class="tag you">you</span>' : ''}${it.is_yours ? visTag(!!it.public) : ''}<span>${timeAgo(it.created_at)}</span><span class="spacer"></span>
           <span title="${it.pinned ? 'Pinned' : 'Expires'}">${esc(exp)}</span>
           <button class="icon-btn" type="button" data-clip="copy" aria-label="Copy">${icon('copy')}</button>
           ${it.is_yours ? `<button class="icon-btn" type="button" data-clip="pin" aria-label="${it.pinned ? 'Unpin' : 'Pin'}">${icon('pin')}</button>
